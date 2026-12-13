@@ -10,6 +10,8 @@ import type {
 
 export const EVENT_BRIEFING_MIN_RANK_SCORE_MIN = 0;
 export const EVENT_BRIEFING_MIN_RANK_SCORE_MAX = 100;
+export const EVENT_BRIEFING_CHANNEL_DAILY_QUOTA_MIN = 1;
+export const EVENT_BRIEFING_CHANNEL_DAILY_QUOTA_MAX = 500;
 export type SaveEventBriefingConfigInput = {
   minRankScore: number;
   channels?: AdminEventBriefingChannel[];
@@ -26,7 +28,23 @@ const DEFAULT_EVENT_BRIEFING_CHANNEL: AdminEventBriefingChannel = {
   sourceGroupIds: [],
   enabled: true,
   sortOrder: 0,
+  dailyReportMinQuota: null,
 };
+
+function normalizeDailyReportMinQuota(value: unknown): number | null {
+  if (value === null || value === undefined || value === "") {
+    return null;
+  }
+  const parsed = typeof value === "number" ? value : Number(value);
+  if (
+    !Number.isInteger(parsed) ||
+    parsed < EVENT_BRIEFING_CHANNEL_DAILY_QUOTA_MIN ||
+    parsed > EVENT_BRIEFING_CHANNEL_DAILY_QUOTA_MAX
+  ) {
+    return null;
+  }
+  return parsed;
+}
 
 function assertIntRange(value: number, field: string, min: number, max: number) {
   if (!Number.isInteger(value) || value < min || value > max) {
@@ -79,6 +97,7 @@ function normalizeEventBriefingChannels(input: AdminEventBriefingChannel[], opti
       sourceGroupIds: normalizeChannelSourceGroupIds(channel.sourceGroupIds),
       enabled: channel.enabled !== false,
       sortOrder: Number.isInteger(channel.sortOrder) ? channel.sortOrder : index,
+      dailyReportMinQuota: normalizeDailyReportMinQuota(channel.dailyReportMinQuota),
     });
 
     if (result.length >= MAX_EVENT_BRIEFING_CHANNELS) {
@@ -109,6 +128,7 @@ function parseEventBriefingChannels(raw: string) {
             const sourceGroupIds = "sourceGroupIds" in entry ? entry.sourceGroupIds : [];
             const enabled = "enabled" in entry ? entry.enabled : true;
             const sortOrder = "sortOrder" in entry ? entry.sortOrder : 0;
+            const dailyReportMinQuota = "dailyReportMinQuota" in entry ? entry.dailyReportMinQuota : null;
 
             if (typeof name !== "string") {
               return null;
@@ -120,6 +140,7 @@ function parseEventBriefingChannels(raw: string) {
               sourceGroupIds: normalizeChannelSourceGroupIds(sourceGroupIds),
               enabled: enabled !== false,
               sortOrder: typeof sortOrder === "number" ? sortOrder : Number(sortOrder),
+              dailyReportMinQuota: normalizeDailyReportMinQuota(dailyReportMinQuota),
             };
           })
           .filter((entry): entry is AdminEventBriefingChannel => Boolean(entry)),
@@ -134,6 +155,16 @@ function parseEventBriefingChannels(raw: string) {
 
 export function validateEventBriefingConfigInput(input: SaveEventBriefingConfigInput) {
   assertIntRange(input.minRankScore, "最低入选分", EVENT_BRIEFING_MIN_RANK_SCORE_MIN, EVENT_BRIEFING_MIN_RANK_SCORE_MAX);
+  for (const channel of input.channels ?? []) {
+    if (channel.dailyReportMinQuota !== undefined && channel.dailyReportMinQuota !== null) {
+      assertIntRange(
+        channel.dailyReportMinQuota,
+        "日报保底",
+        EVENT_BRIEFING_CHANNEL_DAILY_QUOTA_MIN,
+        EVENT_BRIEFING_CHANNEL_DAILY_QUOTA_MAX,
+      );
+    }
+  }
   const channels = normalizeEventBriefingChannels(input.channels ?? [DEFAULT_EVENT_BRIEFING_CHANNEL], {
     fallbackToDefault: false,
   });

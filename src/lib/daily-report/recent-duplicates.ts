@@ -4,7 +4,7 @@ import { type AiEventSignature } from "@/lib/ai/provider-types";
 import { type RecentDailyReportSourceSnapshot } from "@/lib/daily-report/repository";
 import { type DailyReportCandidate } from "@/lib/daily-report/types";
 import { normalizeEventSignatureForStorage } from "@/lib/clusters/normalization";
-import { buildDailyReportSourceKey, compactDailyReportCandidates, normalizeLegacyParsedSourceKey } from "@/lib/daily-report/candidates";
+import { buildDailyReportSourceKey, compactDailyReportCandidates, normalizeLegacyParsedSourceKey, sampleDailyReportCandidatesByChannelQuota } from "@/lib/daily-report/candidates";
 
 
 export function normalizeOptionalDailyReportText(value: string | null | undefined) {
@@ -213,12 +213,14 @@ export function filterRecentDailyReportDuplicates(
 ) {
   const normalizedLimit = Number.isInteger(limit) && limit > 0 ? limit : candidates.length;
 
-  if (recentSources.length === 0) {
-    return compactDailyReportCandidates(candidates.slice(0, normalizedLimit));
-  }
+  const eligibleCandidates = recentSources.length === 0
+    ? candidates
+    : candidates.filter(
+        (candidate) => !recentSources.some((recentSource) => matchesRecentDailyReportSource(candidate, recentSource)),
+      );
 
-  return compactDailyReportCandidates(candidates.filter(
-    (candidate) => !recentSources.some((recentSource) => matchesRecentDailyReportSource(candidate, recentSource)),
-  ).slice(0, normalizedLimit));
+  return compactDailyReportCandidates(
+    sampleDailyReportCandidatesByChannelQuota(eligibleCandidates, normalizedLimit),
+  );
 }
 

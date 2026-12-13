@@ -10,6 +10,7 @@ import { buildDailyReportDetailMarkdown, buildDailyReportExportMarkdown } from "
 import { normalizeDailyReportContent } from "@/lib/daily-report/content";
 import { renderDailyReportItemBody } from "@/lib/daily-report/item-renderer";
 import { renderDailyReportMarkdown } from "@/lib/daily-report/renderer";
+import { normalizeDailyReportSourceUrl } from "@/lib/daily-report/source-registry";
 import { normalizeDailyReportSourceDateCitations } from "@/lib/daily-report/renderer";
 import { buildDailyReportRecoveryCandidates, toCandidateSnapshotEntry } from "@/lib/daily-report/recovery-snapshot";
 import { eventBriefingEntryToDailyReportCandidate } from "@/lib/daily-report/candidates";
@@ -883,5 +884,55 @@ describe("daily report block rendering and legacy normalization", () => {
     expect(detailMarkdown).toContain("**影响：** 影响对象。");
     expect(detailMarkdown).toContain("**建议：** 建议动作。");
     expect(detailMarkdown).not.toContain("摘要：本期覆盖安全风险。");
+  });
+
+  it("deduplicates per-topic sources by normalized canonical URL across merged sourceIds", () => {
+    expect(normalizeDailyReportSourceUrl("https://EXAMPLE.COM/news/release/?utm_source=rss&ref=hn#top")).toBe(
+      "https://example.com/news/release",
+    );
+
+    const content: DailyReportContent = {
+      blocks: [
+        { type: "text", title: "摘要", body: "本期覆盖模型发布。" },
+        {
+          type: "section",
+          title: "热点事件",
+          items: [
+            {
+              title: "同一事件跨频道合并",
+              body: "两个频道都收录了同一篇发布文章。",
+              sourceIds: [1, 2],
+            },
+          ],
+        },
+      ],
+    };
+
+    const markdown = renderDailyReportMarkdown(content, [], "06-30日报 | 同一事件", [
+      {
+        sourceNumber: 1,
+        title: "OpenAI 发布新模型",
+        url: "https://example.com/news/release?utm_source=rss",
+        sourceName: "来源 A",
+      },
+      {
+        sourceNumber: 2,
+        title: "OpenAI 发布新模型（转发）",
+        url: "https://EXAMPLE.COM/news/release/#section-1",
+        sourceName: "来源 B",
+      },
+      {
+        sourceNumber: 2,
+        title: "另一篇独立报道",
+        url: "https://other.example.com/story",
+        sourceName: "来源 C",
+      },
+    ]);
+
+    const sourceLinkMatches = markdown.match(/^- \[[^\]]+\]\([^)]+\)/gm) ?? [];
+    expect(sourceLinkMatches).toHaveLength(2);
+    expect(markdown).toContain("https://example.com/news/release?utm_source=rss");
+    expect(markdown).not.toContain("https://EXAMPLE.COM/news/release/#section-1");
+    expect(markdown).toContain("https://other.example.com/story");
   });
 });

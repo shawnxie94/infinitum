@@ -200,6 +200,7 @@ export function AdminSettingsPanel({
     useState<"create" | "edit" | null>(null);
   const [eventBriefingChannelDraft, setEventBriefingChannelDraft] =
     useState<AdminEventBriefingChannel | null>(null);
+  const [eventBriefingChannelQuotaInput, setEventBriefingChannelQuotaInput] = useState("");
   const normalizedBlacklistKeywords = blacklistText
     .split("\n")
     .map((keyword) => keyword.trim())
@@ -282,6 +283,7 @@ export function AdminSettingsPanel({
   };
   const openCreateEventBriefingChannelModal = () => {
     setEventBriefingChannelDraft(createEventBriefingChannel(eventBriefingChannels.length));
+    setEventBriefingChannelQuotaInput("");
     setEventBriefingChannelModalMode("create");
   };
   const openEditEventBriefingChannelModal = (channel: AdminEventBriefingChannel) => {
@@ -289,15 +291,30 @@ export function AdminSettingsPanel({
       ...channel,
       sourceGroupIds: [...channel.sourceGroupIds],
     });
+    setEventBriefingChannelQuotaInput(
+      channel.dailyReportMinQuota != null ? String(channel.dailyReportMinQuota) : "",
+    );
     setEventBriefingChannelModalMode("edit");
   };
   const closeEventBriefingChannelModal = () => {
     setEventBriefingChannelModalMode(null);
     setEventBriefingChannelDraft(null);
+    setEventBriefingChannelQuotaInput("");
   };
   const saveEventBriefingChannelDraft = () => {
     if (!eventBriefingChannelDraft) {
       return;
+    }
+
+    const trimmedQuota = eventBriefingChannelQuotaInput.trim();
+    let dailyReportMinQuota: number | null = null;
+    if (trimmedQuota) {
+      const parsedQuota = Number.parseInt(trimmedQuota, 10);
+      if (!/^\d+$/.test(trimmedQuota) || !Number.isInteger(parsedQuota) || parsedQuota < 1 || parsedQuota > 500) {
+        showToast("日报配额需为 1-500 的正整数或留空。", "error");
+        return;
+      }
+      dailyReportMinQuota = parsedQuota;
     }
 
     const normalizedDraft: AdminEventBriefingChannel = {
@@ -306,6 +323,7 @@ export function AdminSettingsPanel({
       sourceGroupIds: orderedGroups
         .map((group) => group.id)
         .filter((groupId) => eventBriefingChannelDraft.sourceGroupIds.includes(groupId)),
+      dailyReportMinQuota,
     };
 
     if (!normalizedDraft.name) {
@@ -1035,6 +1053,7 @@ export function AdminSettingsPanel({
       name: channel.name.trim(),
       sourceGroupIds: [...new Set(channel.sourceGroupIds.filter(Boolean))],
       sortOrder: index,
+      dailyReportMinQuota: channel.dailyReportMinQuota ?? null,
     }));
     const numericFields: Array<[number, number, number, string]> = [
       [parsedMinRankScore, 0, 100, "最低入选分"],
@@ -1396,13 +1415,15 @@ export function AdminSettingsPanel({
                     <colgroup>
                       <col className="w-[22%]" />
                       <col />
-                      <col className="w-[9rem]" />
+                      <col className="w-[7rem]" />
+                      <col className="w-[7rem]" />
                       <col className="w-[6rem]" />
                     </colgroup>
                     <thead className="bg-[var(--bg-muted)] text-[var(--muted)]">
                       <tr>
                         <th className="whitespace-nowrap px-4 py-3 text-left">频道名称</th>
                         <th className="px-4 py-3 text-left">候选来源组</th>
+                        <th className="whitespace-nowrap px-4 py-3 text-left">日报配额</th>
                         <th className="whitespace-nowrap px-4 py-3 text-left">状态</th>
                         <th className="whitespace-nowrap px-4 py-3 text-right">操作</th>
                       </tr>
@@ -1422,6 +1443,9 @@ export function AdminSettingsPanel({
                             <div className="max-w-[32rem] truncate" title={getEventBriefingChannelGroupSummary(channel)}>
                               {getEventBriefingChannelGroupSummary(channel)}
                             </div>
+                          </td>
+                          <td className="px-4 py-3 text-[var(--text-2)]">
+                            {channel.dailyReportMinQuota ?? "—"}
                           </td>
                           <td className="px-4 py-3 text-[var(--text-2)]">
                             {channel.enabled ? "已启用" : "已停用"}
@@ -1517,6 +1541,18 @@ export function AdminSettingsPanel({
                               : current
                           ));
                         }}
+                      />
+                    </FormField>
+                    <FormField label="日报配额" htmlFor="event-briefing-channel-daily-quota">
+                      <TextInput
+                        id="event-briefing-channel-daily-quota"
+                        aria-label="日报配额"
+                        type="number"
+                        min={1}
+                        max={500}
+                        placeholder="留空自动分配"
+                        value={eventBriefingChannelQuotaInput}
+                        onChange={(event) => setEventBriefingChannelQuotaInput(event.target.value)}
                       />
                     </FormField>
                     <label className="inline-flex items-center gap-2 text-sm text-[var(--text-2)]">

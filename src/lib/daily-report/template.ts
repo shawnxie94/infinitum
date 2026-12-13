@@ -58,7 +58,11 @@ export const DEFAULT_DAILY_REPORT_RECENT_TOPIC_RULES = [
 export const DEFAULT_DAILY_REPORT_TEMPLATE: DailyReportTemplateConfig = {
   schemaVersion: DAILY_REPORT_TEMPLATE_SCHEMA_VERSION,
   headlineInstruction: DEFAULT_DAILY_REPORT_HEADLINE_INSTRUCTION,
-  selectionRules: ["优先选择对 AI 领域有明确事实增量的重要事件。", "同一事件只进入最匹配栏目；热点事件按重要性优先，不能重复进入其他栏目。"],
+  selectionRules: [
+    "优先选择与 AI、模型、智能体、算力及开发者生态直接相关、且有明确事实增量的重要事件。",
+    "泛消费数码、常规商业动态或与 AI/开发者无直接关联的传统通用数据泄露不占热点事件席位，仅在兜底栏目「其他值得看」按需保留。",
+    "同一事件只进入最匹配栏目；热点事件按重要性优先，不能重复进入其他栏目。",
+  ],
   recentTopicRules: DEFAULT_DAILY_REPORT_RECENT_TOPIC_RULES,
   blocks: [
     {
@@ -72,7 +76,7 @@ export const DEFAULT_DAILY_REPORT_TEMPLATE: DailyReportTemplateConfig = {
       key: "hot-topics",
       title: "热点事件",
       description:
-        "这是重要性优先的精选栏目，不限定具体内容类型。先从全部候选中挑选最值得放在日报最前面的独立事件；可以跨越产品、研究、安全、开源等领域，但一个条目只讲一个具体事件，不能把多个独立事件合并成合集。已进入本栏目的主题不得在其他栏目重复。",
+        "这是重要性优先的精选栏目，不限定具体内容类型，但必须聚焦与 AI、模型、智能体、算力或开发者生态直接相关的独立事件。先从全部候选中挑选最值得放在日报最前面的高影响事件；可以跨越产品、研究、安全、开源等领域，但泛消费新闻或与 AI/开发者无直接关联的传统通用数据泄露不占本栏席位（仅可在「其他值得看」按需保留）。一个条目只讲一个具体事件，不能把多个独立事件合并成合集。已进入本栏目的主题不得在其他栏目重复。",
       required: true,
       minItems: 3,
       maxItems: 5,
@@ -109,7 +113,7 @@ export const DEFAULT_DAILY_REPORT_TEMPLATE: DailyReportTemplateConfig = {
       key: "security-risk",
       title: "安全与风险",
       description:
-        "只处理未进入“热点事件”的候选中，且存在明确主体、风险动作或漏洞、受影响对象和后果的具体安全事件、隐私问题、合规事件、滥用事件或模型行为风险。只有同一事件的多条报道、调查和回应才允许合并；泛安全观点、趋势讨论和普通研究不归入本栏。",
+        "只处理未进入“热点事件”的候选中，与 AI、模型、智能体、算力、云原生或开发者工具链直接相关，且存在明确主体、风险动作或漏洞、受影响对象和后果的具体安全事件、隐私问题、合规事件、滥用事件或模型行为风险。传统通用行业数据泄露或泛消费安全事件如无 AI/开发者直接关联，不归入本栏（可按需归入「其他值得看」）。只有同一事件的多条报道、调查和回应才允许合并；泛安全观点、趋势讨论和普通研究不归入本栏。",
       required: false,
       minItems: 0,
       maxItems: 5,
@@ -191,6 +195,13 @@ const V2_OFFICIAL_SELECTION_RULES = [
   "优先选择对 AI 领域有明确事实增量的重要事件。",
   "同一事件只进入最匹配栏目；热点事件按重要性优先，不能重复进入其他栏目。",
 ];
+
+const PREVIOUS_V3_DEFAULT_SECTION_DESCRIPTIONS: Record<string, string> = {
+  "热点事件":
+    "这是重要性优先的精选栏目，不限定具体内容类型。先从全部候选中挑选最值得放在日报最前面的独立事件；可以跨越产品、研究、安全、开源等领域，但一个条目只讲一个具体事件，不能把多个独立事件合并成合集。已进入本栏目的主题不得在其他栏目重复。",
+  "安全与风险":
+    "只处理未进入“热点事件”的候选中，且存在明确主体、风险动作或漏洞、受影响对象和后果的具体安全事件、隐私问题、合规事件、滥用事件或模型行为风险。只有同一事件的多条报道、调查和回应才允许合并；泛安全观点、趋势讨论和普通研究不归入本栏。",
+};
 
 const LEGACY_DEFAULT_SECTION_DESCRIPTIONS: Record<string, string> = {
   "今日大事":
@@ -544,11 +555,15 @@ export function upgradeDefaultDailyReportTemplate(templateInput: DailyReportTemp
   const previouslySeededV2DefaultTemplate = getPreviouslySeededV2DefaultDailyReportTemplate();
   const previouslyMigratedV2DefaultTemplate = getPreviouslyMigratedV2DefaultDailyReportTemplate();
   const previouslyMigratedV2DefaultWithPreviousGlobalRules = getPreviouslyMigratedV2DefaultWithPreviousGlobalRules();
+  const previousV3DefaultTemplate = getPreviousCurrentDefaultDailyReportTemplate(PREVIOUS_V3_DEFAULT_SECTION_DESCRIPTIONS);
   const v2OfficialDefaultTemplate = { ...defaultTemplate, selectionRules: [] };
+  const previousV3OfficialDefaultWithEmptySelectionRules = { ...previousV3DefaultTemplate, selectionRules: [] };
   const currentShapeDefaultWithPreviousGlobalRules = getCurrentShapeDefaultWithPreviousGlobalRules();
   const currentShapeDefaultWithPreviousIntermediateRules = getCurrentShapeDefaultWithPreviousIntermediateRules();
-  const isUntouchedDefault = [
+  const baseUntouchedDefaults = [
     defaultTemplate,
+    previousV3DefaultTemplate,
+    previousV3OfficialDefaultWithEmptySelectionRules,
     previousDefaultTemplate,
     legacyDefaultTemplate,
     previousCurrentDefaultTemplate,
@@ -560,9 +575,16 @@ export function upgradeDefaultDailyReportTemplate(templateInput: DailyReportTemp
     currentShapeDefaultWithPreviousGlobalRules,
     currentShapeDefaultWithPreviousIntermediateRules,
     v2OfficialDefaultTemplate,
-  ].some(
-    (candidate) => JSON.stringify(template) === JSON.stringify(candidate),
-  );
+  ];
+  const isUntouchedDefault = baseUntouchedDefaults
+    .flatMap((candidate) => [
+      candidate,
+      { ...candidate, selectionRules: [...V2_OFFICIAL_SELECTION_RULES] },
+      { ...candidate, selectionRules: [...defaultTemplate.selectionRules] },
+    ])
+    .some(
+      (candidate) => JSON.stringify(template) === JSON.stringify(candidate),
+    );
   if (!isUntouchedDefault) {
     return template;
   }

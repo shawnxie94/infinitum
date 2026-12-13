@@ -430,4 +430,50 @@ describe("daily report template config", () => {
       closing: { label: "自定义收尾", instruction: "旧收尾。" },
     })).toBe("custom_legacy_requires_migration");
   });
+
+  it("tightens AI/developer domain boundaries in selectionRules, hot-topics, and security-risk", () => {
+    const prompt = compileDailyReportTemplatePrompt(DEFAULT_DAILY_REPORT_TEMPLATE);
+    const hotTopics = DEFAULT_DAILY_REPORT_TEMPLATE.blocks.find(
+      (block) => block.type === "section" && block.key === "hot-topics",
+    );
+    const securityRisk = DEFAULT_DAILY_REPORT_TEMPLATE.blocks.find(
+      (block) => block.type === "section" && block.key === "security-risk",
+    );
+
+    expect(DEFAULT_DAILY_REPORT_TEMPLATE.selectionRules.join(" ")).toContain("AI、模型、智能体、算力及开发者生态");
+    expect(DEFAULT_DAILY_REPORT_TEMPLATE.selectionRules.join(" ")).toContain("传统通用数据泄露不占热点事件席位");
+    expect(hotTopics?.type === "section" ? hotTopics.description : "").toContain("AI、模型、智能体、算力或开发者生态");
+    expect(hotTopics?.type === "section" ? hotTopics.description : "").toContain("泛消费新闻或与 AI/开发者无直接关联的传统通用数据泄露不占本栏席位");
+    expect(securityRisk?.type === "section" ? securityRisk.description : "").toContain("AI、模型、智能体、算力、云原生或开发者工具链");
+    expect(securityRisk?.type === "section" ? securityRisk.description : "").toContain("传统通用行业数据泄露");
+    expect(prompt).toContain("其他值得看");
+
+    // Previous untouched v3 default upgrades cleanly to the tightened boundary wording
+    const previousV3 = {
+      ...DEFAULT_DAILY_REPORT_TEMPLATE,
+      selectionRules: [
+        "优先选择对 AI 领域有明确事实增量的重要事件。",
+        "同一事件只进入最匹配栏目；热点事件按重要性优先，不能重复进入其他栏目。",
+      ],
+      blocks: DEFAULT_DAILY_REPORT_TEMPLATE.blocks.map((block) => {
+        if (block.type !== "section") return block;
+        if (block.key === "hot-topics") {
+          return {
+            ...block,
+            description:
+              "这是重要性优先的精选栏目，不限定具体内容类型。先从全部候选中挑选最值得放在日报最前面的独立事件；可以跨越产品、研究、安全、开源等领域，但一个条目只讲一个具体事件，不能把多个独立事件合并成合集。已进入本栏目的主题不得在其他栏目重复。",
+          };
+        }
+        if (block.key === "security-risk") {
+          return {
+            ...block,
+            description:
+              "只处理未进入“热点事件”的候选中，且存在明确主体、风险动作或漏洞、受影响对象和后果的具体安全事件、隐私问题、合规事件、滥用事件或模型行为风险。只有同一事件的多条报道、调查和回应才允许合并；泛安全观点、趋势讨论和普通研究不归入本栏。",
+          };
+        }
+        return block;
+      }),
+    };
+    expect(upgradeDefaultDailyReportTemplate(previousV3)).toEqual(DEFAULT_DAILY_REPORT_TEMPLATE);
+  });
 });

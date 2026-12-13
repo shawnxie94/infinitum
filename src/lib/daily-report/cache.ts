@@ -81,4 +81,19 @@ export async function withDailyReportCache<T>(
 export function invalidateDailyReportCache() {
   getDailyReportCacheStore().clear();
   getDailyReportInFlightStore().clear();
+
+  const sharedGlobal = globalThis as typeof globalThis & {
+    __infinitumEventBriefingCache__?: Map<string, unknown>;
+    __infinitumEventBriefingCacheInFlight__?: Map<string, Promise<unknown>>;
+  };
+  for (const key of sharedGlobal.__infinitumEventBriefingCache__?.keys() ?? []) {
+    if (key.startsWith("bot-digest:")) {
+      sharedGlobal.__infinitumEventBriefingCache__?.delete(key);
+    }
+  }
+  for (const key of sharedGlobal.__infinitumEventBriefingCacheInFlight__?.keys() ?? []) {
+    if (key.startsWith("bot-digest:")) {
+      sharedGlobal.__infinitumEventBriefingCacheInFlight__?.delete(key);
+    }
+  }
 }

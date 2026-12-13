@@ -4,6 +4,7 @@ import {
 } from "@/lib/daily-report/types";
 import { normalizeDailyReportContent } from "@/lib/daily-report/content";
 import { renderDailyReportItemBody } from "@/lib/daily-report/item-renderer";
+import { deduplicateDailyReportSourcesByUrl, normalizeDailyReportSourceUrl } from "@/lib/daily-report/source-url";
 
 export const DAILY_REPORT_AI_NOTICE = "声明：完全使用AI生成，可能存在错误，需谨慎甄别。";
 
@@ -26,9 +27,9 @@ function escapeMarkdownLinkLabel(value: string) {
 }
 
 function formatSources(sourceIds: number[], sourcesByNumber: Map<number, DailyReportMarkdownSource[]>) {
-  return sourceIds
-    .flatMap((id) => sourcesByNumber.get(id) ?? [])
-    .map((source) => `- [${escapeMarkdownLinkLabel(source.title)}](${escapeMarkdown(source.url)})（${escapeMarkdown(source.sourceName)}）`);
+  return deduplicateDailyReportSourcesByUrl(
+    sourceIds.flatMap((id) => sourcesByNumber.get(id) ?? []),
+  ).map((source) => `- [${escapeMarkdownLinkLabel(source.title)}](${escapeMarkdown(source.url)})（${escapeMarkdown(source.sourceName)}）`);
 }
 
 export function normalizeDailyReportSourceDateCitations(
@@ -68,7 +69,8 @@ export function renderDailyReportMarkdown(
   const sourcesByNumber = new Map<number, DailyReportMarkdownSource[]>();
   for (const source of sources) {
     const existing = sourcesByNumber.get(source.sourceNumber) ?? [];
-    if (!existing.some((entry) => entry.url === source.url)) {
+    const normalizedUrl = normalizeDailyReportSourceUrl(source.url);
+    if (!existing.some((entry) => normalizeDailyReportSourceUrl(entry.url) === normalizedUrl)) {
       existing.push(source);
     }
     sourcesByNumber.set(source.sourceNumber, existing);

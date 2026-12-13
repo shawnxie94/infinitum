@@ -4,6 +4,7 @@ import { prisma } from "@/lib/db";
 import { getDailyReportClosingThought, getDailyReportOpeningSummary } from "@/lib/daily-report/content";
 import { getDailyReportEffectivePipelineVersion } from "@/lib/daily-report/report-input";
 import { DailyReportCancellationError } from "@/lib/daily-report/errors";
+import { normalizeDailyReportSourceUrl } from "@/lib/daily-report/source-url";
 import type {
   DailyReportContent,
   DailyReportSourceRegistryEntry,
@@ -47,13 +48,29 @@ function expandPersistedSources(
   sourceRows: DailyReportSourceRow[],
   expandedSourcesByNumber: Map<number, DailyReportSourceRegistryEntry[]>,
 ) {
+  const seenUrlsByTopic = new Map<string, Set<string>>();
+
   return sourceRows.flatMap((row) => {
     const sources = expandedSourcesByNumber.get(row.sourceId);
     if (!sources) return [];
-    return sources.map((source) => toPersistedSource(source, {
-      sectionName: row.sectionName,
-      topic: row.topic,
-    }));
+    const topicKey = `${row.sectionName}\u0000${row.topic}`;
+    const seenUrls = seenUrlsByTopic.get(topicKey) ?? new Set<string>();
+    seenUrlsByTopic.set(topicKey, seenUrls);
+
+    return sources
+      .filter((source) => {
+        const normalizedUrl = normalizeDailyReportSourceUrl(source.url);
+        if (!normalizedUrl) return true;
+        if (seenUrls.has(normalizedUrl)) {
+          return false;
+        }
+        seenUrls.add(normalizedUrl);
+        return true;
+      })
+      .map((source) => toPersistedSource(source, {
+        sectionName: row.sectionName,
+        topic: row.topic,
+      }));
   });
 }
 

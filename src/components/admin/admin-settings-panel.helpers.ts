@@ -92,6 +92,7 @@ export function areEventBriefingChannelsEqual(left: AdminEventBriefingChannel[],
       value.name === other.name &&
       value.enabled === other.enabled &&
       value.sortOrder === other.sortOrder &&
+      (value.dailyReportMinQuota ?? null) === (other.dailyReportMinQuota ?? null) &&
       areStringArraysEqual(value.sourceGroupIds, other.sourceGroupIds);
   });
 }
@@ -107,6 +108,7 @@ export function createEventBriefingChannel(index: number): AdminEventBriefingCha
     sourceGroupIds: [],
     enabled: true,
     sortOrder: index,
+    dailyReportMinQuota: null,
   };
 }
 

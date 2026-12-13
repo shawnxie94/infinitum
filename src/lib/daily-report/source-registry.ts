@@ -6,7 +6,9 @@ import { getDisplaySummary, getDisplayTitle } from "@/lib/feed/presentation";
 import { DISPLAYABLE_DAILY_REPORT_SOURCE_STATUSES, getSectionSourceIds, MAX_DAILY_REPORT_EXPANDED_SOURCES_PER_CANDIDATE } from "@/lib/daily-report/report-input";
 import { buildDailyReportSourceKey, normalizeLegacyParsedSourceKey } from "@/lib/daily-report/candidates";
 import { getDailyReportDateRange } from "@/lib/daily-report/date";
+import { normalizeDailyReportSourceUrl } from "@/lib/daily-report/source-url";
 
+export { deduplicateDailyReportSourcesByUrl, normalizeDailyReportSourceUrl } from "@/lib/daily-report/source-url";
 
 export function candidateToDailyReportSourceRegistryEntry(
   candidate: DailyReportCandidate,
@@ -67,6 +69,7 @@ export async function listExpandedClusterSourceRegistryEntries(candidates: Daily
       originalTitle: true,
       translatedTitle: true,
       originalUrl: true,
+      canonicalUrl: true,
       summaryText: true,
       rssExcerpt: true,
       fullText: true,
@@ -89,11 +92,21 @@ export async function listExpandedClusterSourceRegistryEntries(candidates: Daily
     orderBy: [{ qualityScore: "desc" }, { createdAt: "desc" }],
   });
   const entriesByClusterId = new Map<string, DailyReportSourceRegistryEntry[]>();
+  const seenUrlsByClusterId = new Map<string, Set<string>>();
 
   for (const row of rows) {
     if (!row.clusterId) continue;
     const candidate = candidateByClusterId.get(row.clusterId);
     if (!candidate) continue;
+    const normalizedUrl = normalizeDailyReportSourceUrl(row.canonicalUrl || row.originalUrl);
+    const seenUrls = seenUrlsByClusterId.get(row.clusterId) ?? new Set<string>();
+    if (normalizedUrl && seenUrls.has(normalizedUrl)) {
+      continue;
+    }
+    if (normalizedUrl) {
+      seenUrls.add(normalizedUrl);
+      seenUrlsByClusterId.set(row.clusterId, seenUrls);
+    }
     const entries = entriesByClusterId.get(row.clusterId) ?? [];
     entries.push({
       sourceNumber: candidate.id,

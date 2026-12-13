@@ -2,13 +2,13 @@ import { getEventBriefingDateRange } from "@/lib/events/date";
 import { EVENT_BRIEFING_DEFAULT_PAGE_SIZE, EVENT_BRIEFING_MAX_PAGE_SIZE } from "@/lib/events/pagination";
 import { listEventBriefingCandidates } from "@/lib/events/repository";
 import type {
+  AllChannelEventBriefingsDTO,
   EventBriefingConfigForRuntime,
   EventBriefingChannelDTO,
   EventBriefingCandidate,
   EventBriefingDTO,
   EventBriefingEntryDTO,
   EventBriefingOptions,
-  EventBriefingSummaryDTO,
 } from "@/lib/events/types";
 import { normalizeEventBriefingTag } from "@/lib/events/types";
 import { withEventBriefingCache } from "@/lib/events/cache";
@@ -223,6 +223,7 @@ function toEntryDTO(input: {
   candidate: EventBriefingCandidate;
   range: ReturnType<typeof getEventBriefingDateRange>;
   rankContext?: EventBriefingRankContext;
+  channel?: Pick<EventBriefingChannelDTO, "id" | "name" | "dailyReportMinQuota">;
 }): EventBriefingEntryDTO {
   const rankScore = calculateEventBriefingBaseRankScore(
     input.candidate,
@@ -251,6 +252,13 @@ function toEntryDTO(input: {
     eventObject: input.candidate.eventObject,
     eventDate: input.candidate.eventDate,
     detailHref: `/?entryKeys=${encodeURIComponent(`${input.candidate.type}:${input.candidate.id}`)}`,
+    ...(input.channel
+      ? {
+          channelId: input.channel.id,
+          channelName: input.channel.name,
+          channelDailyReportMinQuota: input.channel.dailyReportMinQuota ?? null,
+        }
+      : {}),
     items: input.candidate.items.map((item) => ({
       id: item.id,
       title: item.title,
@@ -287,23 +295,13 @@ export function sortEventBriefingEntries(left: EventBriefingEntryDTO, right: Eve
 
 const sortEntries = sortEventBriefingEntries;
 
-type RankedEventBriefing = {
-  date: string;
-  tag: NonNullable<EventBriefingOptions["tag"]>;
-  channel: EventBriefingChannelDTO;
-  channels: EventBriefingChannelDTO[];
-  timezone: "Asia/Shanghai";
-  generatedAt: string;
-  summary: EventBriefingSummaryDTO;
-  entries: EventBriefingEntryDTO[];
-};
-
 function toChannelDTO(channel: {
   id: string;
   name: string;
   sourceGroupIds: string[];
   enabled: boolean;
   sortOrder: number;
+  dailyReportMinQuota?: number | null;
 }, count = 0): EventBriefingChannelDTO {
   return {
     id: channel.id,
@@ -311,6 +309,7 @@ function toChannelDTO(channel: {
     sourceGroupIds: channel.sourceGroupIds,
     enabled: channel.enabled,
     sortOrder: channel.sortOrder,
+    dailyReportMinQuota: channel.dailyReportMinQuota ?? null,
     count,
   };
 }
@@ -359,73 +358,94 @@ async function loadEntriesForChannel(input: {
       candidate,
       range: input.range,
       rankContext,
+      channel: input.channel,
     }))
     .filter((entry) => entry.rankScore >= input.minRankScore)
     .sort(sortEntries);
 }
 
-async function loadRankedEventBriefing(options: EventBriefingOptions): Promise<RankedEventBriefing> {
+async function loadAllRankedEventBriefingChannels(
+  options: Pick<EventBriefingOptions, "date" | "tag" | "now">,
+): Promise<AllChannelEventBriefingsDTO> {
   const range = getEventBriefingDateRange(options.date, options.now);
   const tag = normalizeEventBriefingTag(options.tag);
   const { config, activeChannels } = await loadEventBriefingRuntime();
-  const selectedChannel = resolveSelectedChannel(activeChannels, options.channelId);
   const channelEntries = await Promise.all(
-    activeChannels.map(async (channel) => ({
-      channel,
-      entries: await loadEntriesForChannel({
+    activeChannels.map(async (channel) => {
+      const entries = await loadEntriesForChannel({
         channel,
         range,
         minRankScore: config.minRankScore,
         tag,
-      }),
-    })),
+      });
+
+      return {
+        channel: {
+          ...channel,
+          count: entries.length,
+        },
+        entries,
+      };
+    }),
   );
-  const channels = channelEntries.map(({ channel, entries }) => ({
-    ...channel,
-    count: entries.length,
-  }));
-  const selectedChannelWithCount = resolveSelectedChannel(channels, selectedChannel.id);
-  const allEntries = channelEntries.find(({ channel }) => channel.id === selectedChannel.id)?.entries ?? [];
 
   return {
     date: range.date,
     tag,
-    channel: selectedChannelWithCount,
-    channels,
     timezone: range.timezone,
     generatedAt: new Date().toISOString(),
-    summary: {
-      eventCount: allEntries.length,
-    },
-    entries: allEntries,
+    channels: channelEntries,
   };
 }
 
-async function loadEventBriefing(options: EventBriefingOptions): Promise<EventBriefingDTO> {
-  const ranked = await withEventBriefingCache(
-    `event-briefing-ranked:${serializeRankedOptions(options)}`,
-    () => loadRankedEventBriefing(options),
+function serializeAllChannelOptions(options: Pick<EventBriefingOptions, "date" | "tag" | "now">) {
+  return JSON.stringify({
+    date: options.date ?? null,
+    tag: normalizeEventBriefingTag(options.tag),
+    now: options.now?.toISOString() ?? null,
+  });
+}
+
+export async function getAllChannelEventBriefings(
+  options: Pick<EventBriefingOptions, "date" | "tag" | "now"> = {},
+): Promise<AllChannelEventBriefingsDTO> {
+  return withEventBriefingCache(
+    `event-briefing-all-channels:${serializeAllChannelOptions(options)}`,
+    () => loadAllRankedEventBriefingChannels(options),
   );
+}
+
+async function loadEventBriefing(options: EventBriefingOptions): Promise<EventBriefingDTO> {
+  const allRanked = await getAllChannelEventBriefings({
+    date: options.date,
+    tag: options.tag,
+    now: options.now,
+  });
+  const channels = allRanked.channels.map(({ channel }) => channel);
+  const selectedChannel = resolveSelectedChannel(channels, options.channelId);
+  const allEntries = allRanked.channels.find(({ channel }) => channel.id === selectedChannel.id)?.entries ?? [];
   const pageSize = clamp(
     normalizePositiveInteger(options.pageSize, EVENT_BRIEFING_DEFAULT_PAGE_SIZE),
     1,
     EVENT_BRIEFING_MAX_PAGE_SIZE,
   );
   const page = normalizePositiveInteger(options.page, 1);
-  const total = ranked.entries.length;
+  const total = allEntries.length;
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
   const normalizedPage = clamp(page, 1, totalPages);
   const start = (normalizedPage - 1) * pageSize;
-  const entries = ranked.entries.slice(start, start + pageSize);
+  const entries = allEntries.slice(start, start + pageSize);
 
   return {
-    date: ranked.date,
-    tag: ranked.tag,
-    channel: ranked.channel,
-    channels: ranked.channels,
-    timezone: ranked.timezone,
-    generatedAt: ranked.generatedAt,
-    summary: ranked.summary,
+    date: allRanked.date,
+    tag: allRanked.tag,
+    channel: selectedChannel,
+    channels,
+    timezone: allRanked.timezone,
+    generatedAt: allRanked.generatedAt,
+    summary: {
+      eventCount: total,
+    },
     pagination: {
       page: normalizedPage,
       pageSize,
@@ -434,15 +454,6 @@ async function loadEventBriefing(options: EventBriefingOptions): Promise<EventBr
     },
     entries,
   };
-}
-
-function serializeRankedOptions(options: EventBriefingOptions) {
-  return JSON.stringify({
-    date: options.date ?? null,
-    channelId: options.channelId ?? null,
-    tag: normalizeEventBriefingTag(options.tag),
-    now: options.now?.toISOString() ?? null,
-  });
 }
 
 export async function getEventBriefing(options: EventBriefingOptions = {}) {
@@ -454,7 +465,7 @@ export async function listEventBriefingEntriesForDailyReport(options: {
   channelIds?: string[];
 }) {
   const ranked = await withEventBriefingCache(
-    `event-briefing-daily:v2:${JSON.stringify({
+    `event-briefing-daily:v3:${JSON.stringify({
       date: options.date,
       channelIds: [...new Set((options.channelIds ?? []).filter(Boolean))].sort(),
     })}`,
@@ -490,6 +501,7 @@ async function loadDailyReportRankedEntries(options: {
   const { config, activeChannels } = await loadEventBriefingRuntime();
   const selectedChannelIds = resolveSelectedChannelIds(activeChannels, options.channelIds);
   const selectedChannels = activeChannels.filter((channel) => selectedChannelIds.includes(channel.id));
+  const channelById = new Map(selectedChannels.map((channel) => [channel.id, channel]));
   const entriesByKey = new Map<string, EventBriefingEntryDTO>();
   const channelEntries = await Promise.all(
     selectedChannels.map((channel) => loadEntriesForChannel({
@@ -503,8 +515,37 @@ async function loadDailyReportRankedEntries(options: {
   for (const entry of channelEntries.flat()) {
     const key = `${entry.type}:${entry.id}`;
     const current = entriesByKey.get(key);
-    if (!current || entry.rankScore > current.rankScore) {
+    if (!current) {
       entriesByKey.set(key, entry);
+      continue;
+    }
+
+    const currentChannel = channelById.get(current.channelId ?? "");
+    const incomingChannel = channelById.get(entry.channelId ?? "");
+    const incomingMoreSpecific =
+      (currentChannel?.sourceGroupIds.length ?? 0) === 0 &&
+      (incomingChannel?.sourceGroupIds.length ?? 0) > 0;
+
+    if (entry.rankScore > current.rankScore) {
+      const keepCurrentChannel =
+        Boolean(currentChannel && currentChannel.sourceGroupIds.length > 0 && (incomingChannel?.sourceGroupIds.length ?? 0) === 0);
+      entriesByKey.set(key, incomingMoreSpecific
+        ? entry
+        : {
+            ...entry,
+            channelId: keepCurrentChannel ? current.channelId : entry.channelId,
+            channelName: keepCurrentChannel ? current.channelName : entry.channelName,
+            channelDailyReportMinQuota: keepCurrentChannel
+              ? current.channelDailyReportMinQuota
+              : entry.channelDailyReportMinQuota,
+          });
+    } else if (incomingMoreSpecific) {
+      entriesByKey.set(key, {
+        ...current,
+        channelId: entry.channelId,
+        channelName: entry.channelName,
+        channelDailyReportMinQuota: entry.channelDailyReportMinQuota,
+      });
     }
   }
 

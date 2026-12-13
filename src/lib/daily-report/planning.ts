@@ -215,6 +215,9 @@ export function buildDailyReportCandidateBriefs(
         candidateId: candidate.id,
         title: truncateDailyReportPromptText(candidate.title, DAILY_REPORT_PLAN_TOPIC_TITLE_MAX_CHARS),
         clusterId: candidate.clusterId,
+        ...(candidate.channelName
+          ? { channelName: truncateDailyReportPromptText(candidate.channelName, 48) }
+          : {}),
         sourceName: truncateDailyReportPromptText(candidate.sourceName, DAILY_REPORT_PLAN_SOURCE_NAME_MAX_CHARS),
         summaryExcerpt,
         evidenceItems: candidate.evidence.slice(0, 3).map((item) => ({

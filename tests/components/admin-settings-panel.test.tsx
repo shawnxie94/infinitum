@@ -1854,15 +1854,20 @@ describe("AdminSettingsPanel", () => {
     await user.clear(within(panel).getByLabelText("最低入选分"));
     await user.type(within(panel).getByLabelText("最低入选分"), "20");
     vi.stubGlobal("crypto", { randomUUID: () => "test-channel-id" });
+    expect(within(panel).getByRole("columnheader", { name: "日报配额" })).toBeInTheDocument();
     await user.click(within(panel).getByRole("button", { name: "新增频道" }));
     const dialog = screen.getByRole("dialog", { name: "新增频道" });
     const newChannelNameInput = within(dialog).getByLabelText("频道名称");
     await user.clear(newChannelNameInput);
     await user.type(newChannelNameInput, "观点实践");
     await user.selectOptions(within(dialog).getByLabelText("候选来源组"), ["group-1"]);
+    const quotaInput = within(dialog).getByLabelText("日报配额");
+    expect(quotaInput).toHaveAttribute("placeholder", "留空自动分配");
+    await user.type(quotaInput, "25");
     await user.click(within(dialog).getByRole("button", { name: "添加" }));
     expect(within(panel).getByText("观点实践")).toBeInTheDocument();
     expect(within(panel).getByText("Core")).toBeInTheDocument();
+    expect(within(panel).getByText("25")).toBeInTheDocument();
     await user.click(within(panel).getByRole("button", { name: "保存配置" }));
 
     await waitFor(() => {
@@ -1881,6 +1886,7 @@ describe("AdminSettingsPanel", () => {
                 sourceGroupIds: [],
                 enabled: true,
                 sortOrder: 0,
+                dailyReportMinQuota: null,
               },
               {
                 id: "channel-test-cha",
@@ -1888,6 +1894,7 @@ describe("AdminSettingsPanel", () => {
                 sourceGroupIds: ["group-1"],
                 enabled: true,
                 sortOrder: 1,
+                dailyReportMinQuota: 25,
               },
             ],
           },

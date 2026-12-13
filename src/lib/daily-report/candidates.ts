@@ -111,8 +111,101 @@ export function eventBriefingEntryToDailyReportCandidate(
     isFollowUp: entry.isFollowUp,
     newItemCountOnDate: entry.newItemCountOnDate,
     newSourceCountOnDate: entry.newSourceCountOnDate,
+    ...(entry.channelId ? { channelId: entry.channelId } : {}),
+    ...(entry.channelName ? { channelName: entry.channelName } : {}),
+    ...(entry.channelDailyReportMinQuota !== undefined
+      ? { channelDailyReportMinQuota: entry.channelDailyReportMinQuota }
+      : {}),
     evidenceItems: evidenceItems.map(toDailyReportEvidenceItem),
   };
+}
+
+function normalizePositiveQuota(value: number | null | undefined) {
+  return typeof value === "number" && Number.isInteger(value) && value > 0 ? value : 0;
+}
+
+/**
+ * 纯配置驱动的多频道保底配额采样：
+ * - 按各已启用频道配置的 `channelDailyReportMinQuota` 保底采样；
+ * - 若所有配置频道的保底名额之和超过 `limit`，按比例缩放到 `limit`；
+ * - 某频道候选不足保底名额、或总保底小于 `limit` 时，空缺与剩余名额按全局 rankScore 降序从全部剩余候选中补满 `limit`；
+ * - 无任何频道配置保底名额时，直接按全局排序截断至 `limit`。
+ */
+export function sampleDailyReportCandidatesByChannelQuota(
+  candidates: DailyReportCandidate[],
+  limit: number,
+): DailyReportCandidate[] {
+  const normalizedLimit = Number.isInteger(limit) && limit > 0 ? limit : candidates.length;
+  if (candidates.length <= normalizedLimit) {
+    return candidates.slice();
+  }
+
+  const buckets = new Map<string, { channelId: string; configuredQuota: number; indices: number[] }>();
+  for (const [index, candidate] of candidates.entries()) {
+    const channelId = candidate.channelId?.trim() || "__default__";
+    const configuredQuota = normalizePositiveQuota(candidate.channelDailyReportMinQuota);
+    const existing = buckets.get(channelId);
+    if (existing) {
+      existing.indices.push(index);
+      if (configuredQuota > existing.configuredQuota) {
+        existing.configuredQuota = configuredQuota;
+      }
+    } else {
+      buckets.set(channelId, {
+        channelId,
+        configuredQuota,
+        indices: [index],
+      });
+    }
+  }
+
+  const configuredChannels = [...buckets.values()].filter((bucket) => bucket.configuredQuota > 0);
+  if (buckets.size <= 1 || configuredChannels.length === 0) {
+    return candidates.slice(0, normalizedLimit);
+  }
+
+  const totalConfiguredQuota = configuredChannels.reduce((sum, bucket) => sum + bucket.configuredQuota, 0);
+  let effectiveQuotas: number[];
+
+  if (totalConfiguredQuota <= normalizedLimit) {
+    effectiveQuotas = configuredChannels.map((bucket) => bucket.configuredQuota);
+  } else {
+    // 总保底超过上限时按比例缩放，采用最大余数法保证缩放后总和恰好等于 normalizedLimit
+    const rawScaled = configuredChannels.map((bucket, idx) => {
+      const exact = (bucket.configuredQuota / totalConfiguredQuota) * normalizedLimit;
+      const floor = Math.floor(exact);
+      return { idx, floor, remainder: exact - floor };
+    });
+    effectiveQuotas = rawScaled.map((entry) => entry.floor);
+    let remainderBudget = normalizedLimit - effectiveQuotas.reduce((sum, value) => sum + value, 0);
+    const byRemainder = [...rawScaled].sort((left, right) => right.remainder - left.remainder || left.idx - right.idx);
+    for (const entry of byRemainder) {
+      if (remainderBudget <= 0) break;
+      effectiveQuotas[entry.idx] = effectiveQuotas[entry.idx]! + 1;
+      remainderBudget -= 1;
+    }
+  }
+
+  const selectedIndexSet = new Set<number>();
+
+  // Pass 1: 按各频道有效保底配额采样
+  for (const [bucketIndex, bucket] of configuredChannels.entries()) {
+    const quota = effectiveQuotas[bucketIndex] ?? 0;
+    for (const candidateIndex of bucket.indices.slice(0, quota)) {
+      selectedIndexSet.add(candidateIndex);
+    }
+  }
+
+  // Pass 2: 空缺与剩余名额按原全局排序（rankScore 降序）补满上限
+  if (selectedIndexSet.size < normalizedLimit) {
+    for (let index = 0; index < candidates.length && selectedIndexSet.size < normalizedLimit; index += 1) {
+      selectedIndexSet.add(index);
+    }
+  }
+
+  return [...selectedIndexSet]
+    .sort((left, right) => left - right)
+    .map((index) => candidates[index]!);
 }
 
 export async function listDailyReportEventBriefingCandidates(date: string, channelIds: string[] = []) {

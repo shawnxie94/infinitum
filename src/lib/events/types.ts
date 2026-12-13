@@ -19,6 +19,7 @@ export type EventBriefingChannelDTO = {
   sourceGroupIds: string[];
   enabled: boolean;
   sortOrder: number;
+  dailyReportMinQuota?: number | null;
   count: number;
 };
 
@@ -63,7 +64,23 @@ export type EventBriefingEntryDTO = {
   eventObject: string | null;
   eventDate: string | null;
   detailHref: string;
+  channelId?: string;
+  channelName?: string;
+  channelDailyReportMinQuota?: number | null;
   items: EventBriefingItemDTO[];
+};
+
+export type EventBriefingChannelEntriesDTO = {
+  channel: EventBriefingChannelDTO;
+  entries: EventBriefingEntryDTO[];
+};
+
+export type AllChannelEventBriefingsDTO = {
+  date: string;
+  tag: EventBriefingTag;
+  timezone: "Asia/Shanghai";
+  generatedAt: string;
+  channels: EventBriefingChannelEntriesDTO[];
 };
 
 export type EventBriefingItemDTO = {

@@ -96,6 +96,9 @@ export type DailyReportCandidate = {
   isFollowUp?: boolean;
   newItemCountOnDate?: number;
   newSourceCountOnDate?: number;
+  channelId?: string | null;
+  channelName?: string | null;
+  channelDailyReportMinQuota?: number | null;
   evidenceItems?: DailyReportCandidateEvidenceItem[];
 };
 
@@ -120,6 +123,7 @@ export type DailyReportPlanningCandidateBrief = {
   candidateId: number;
   title: string;
   clusterId?: string | null;
+  channelName?: string | null;
   sourceName?: string;
   summaryExcerpt?: string | null;
   evidenceItems?: Array<{

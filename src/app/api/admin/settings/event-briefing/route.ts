@@ -14,6 +14,7 @@ const eventBriefingSchema = z
         sourceGroupIds: z.array(z.string()),
         enabled: z.boolean(),
         sortOrder: z.number().int(),
+        dailyReportMinQuota: z.number().int().min(1).max(500).nullable().optional(),
       }).strict()).max(12),
     }).strict(),
   })

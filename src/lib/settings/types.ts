@@ -104,6 +104,7 @@ export type AdminEventBriefingChannel = {
   sourceGroupIds: string[];
   enabled: boolean;
   sortOrder: number;
+  dailyReportMinQuota?: number | null;
 };
 
 export type AdminSettingsSnapshot = {
