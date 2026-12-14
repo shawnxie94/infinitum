@@ -193,7 +193,7 @@ function normalizeUrlForComparison(value: string) {
   return parsed.toString();
 }
 
-function areEquivalentContentUrls(left: string, right: string) {
+export function areEquivalentContentUrls(left: string, right: string) {
   try {
     return normalizeUrlForComparison(left) === normalizeUrlForComparison(right);
   } catch {

@@ -102,6 +102,7 @@ describe("GET /api/bot/digest", () => {
       renderedMarkdown: null,
       blocks: [],
       sources: [],
+      excludedRecentDuplicates: [],
     });
 
     await prisma.dailyReport.create({
@@ -624,6 +625,353 @@ describe("GET /api/bot/digest", () => {
     } finally {
       dailyReportFindSpy.mockRestore();
       dailyReportFindFirstSpy.mockRestore();
+      itemFindManySpy.mockRestore();
+    }
+  });
+
+  it("exposes excludedRecentDuplicates with 8 public fields, degrades safely on legacy snapshots/drafts, and ignores stale v1 cache", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("SITE_URL", "https://infinitum.example.com");
+
+    // Draft with excludedRecentDuplicates must not leak
+    await prisma.dailyReport.create({
+      data: {
+        date: "2026-06-27",
+        timezone: "Asia/Shanghai",
+        status: "draft",
+        title: "06-27日报 | 草稿",
+        openingSummary: "草稿摘要",
+        closingThought: "草稿结语",
+        summaryJson: JSON.stringify({ headline: "草稿", blocks: [] }),
+        renderedMarkdown: "# 草稿\n",
+        inputHash: "draft-excl-hash",
+        candidateSnapshot: JSON.stringify({
+          candidates: [],
+          excludedRecentDuplicates: [
+            {
+              id: 1,
+              sourceKey: "item:draft-1",
+              itemId: "draft-1",
+              clusterId: "cluster-draft",
+              title: "不应泄露的草稿重复项",
+              itemTitle: "不应泄露的草稿重复项",
+              sourceName: "Draft Source",
+              url: "https://draft.example/1",
+              candidateScore: 88,
+              sourceCount: 1,
+              itemCount: 1,
+              excludedReason: "近 7 天日报已覆盖相同或高度相似事件",
+              matchedRecentDate: "2026-06-26",
+              matchedRecentTitle: "草稿旧话题",
+              isFollowUp: false,
+              newItemCountOnDate: 1,
+              newSourceCountOnDate: 1,
+            },
+          ],
+        }),
+      },
+    });
+
+    const draftRes = await GET(new Request("https://infinitum.example.com/api/bot/digest?date=2026-06-27"));
+    expect(draftRes.status).toBe(200);
+    const draftBody = await draftRes.json();
+    expect(draftBody.dailyReport.exists).toBe(false);
+    expect(draftBody.dailyReport.excludedRecentDuplicates).toEqual([]);
+
+    // Historical published snapshot missing excludedRecentDuplicates degrades to []
+    await prisma.dailyReport.create({
+      data: {
+        date: "2026-06-28",
+        timezone: "Asia/Shanghai",
+        status: "published",
+        title: "06-28日报 | 历史快照",
+        openingSummary: "历史摘要",
+        closingThought: "历史结语",
+        summaryJson: JSON.stringify({ headline: "历史快照", blocks: [] }),
+        renderedMarkdown: "# 历史快照\n",
+        inputHash: "legacy-hash",
+        publishedAt: new Date("2026-06-28T10:00:00.000Z"),
+        candidateSnapshot: JSON.stringify({ candidates: [] }),
+      },
+    });
+
+    const legacyRes = await GET(new Request("https://infinitum.example.com/api/bot/digest?date=2026-06-28"));
+    expect(legacyRes.status).toBe(200);
+    const legacyBody = await legacyRes.json();
+    expect(legacyBody.dailyReport.exists).toBe(true);
+    expect(legacyBody.dailyReport.excludedRecentDuplicates).toEqual([]);
+
+    // Published report with excludedRecentDuplicates and extra internal fields
+    await prisma.dailyReport.create({
+      data: {
+        date: "2026-06-30",
+        timezone: "Asia/Shanghai",
+        status: "published",
+        title: "06-30日报 | 正式发布",
+        openingSummary: "正式摘要",
+        closingThought: "正式结语",
+        summaryJson: JSON.stringify({ headline: "正式发布", blocks: [] }),
+        renderedMarkdown: "# 正式发布\n",
+        inputHash: "published-excl-hash",
+        publishedAt: new Date("2026-06-30T10:00:00.000Z"),
+        candidateSnapshot: JSON.stringify({
+          candidates: [{ id: 1, title: "内部候选" }],
+          excludedAssessDuplicates: [{ id: 2, title: "内部评估重复" }],
+          excludedRecentDuplicates: [
+            {
+              id: 3,
+              sourceKey: "item:internal-3",
+              itemId: "internal-3",
+              clusterId: "cluster-dup-1",
+              title: "重复事件标题",
+              itemTitle: "重复条目原标题",
+              sourceName: "TechCrunch",
+              url: "https://tc.example/dup",
+              candidateScore: 91,
+              sourceCount: 3,
+              itemCount: 4,
+              excludedReason: "近 7 天日报已覆盖相同或高度相似事件",
+              matchedRecentDate: "2026-06-29",
+              matchedRecentTitle: "昨日同主题事件",
+              isFollowUp: true,
+              newItemCountOnDate: 2,
+              newSourceCountOnDate: 1,
+            },
+            {
+              title: "历史精简重复项",
+              excludedReason: "近 7 天日报已覆盖相同或高度相似事件",
+            },
+          ],
+        }),
+      },
+    });
+
+    // Inject a stale v1 cache entry to verify v2 key does not hit v1 cache
+    const cacheGlobal = globalThis as typeof globalThis & {
+      __infinitumEventBriefingCache__?: Map<string, { expiresAt: number; value: unknown }>;
+    };
+    cacheGlobal.__infinitumEventBriefingCache__ ??= new Map();
+    cacheGlobal.__infinitumEventBriefingCache__.set("bot-digest:v1:2026-06-30", {
+      expiresAt: Date.now() + 60_000,
+      value: {
+        report: null,
+        renderedMarkdown: null,
+        blocks: [],
+        allBriefings: { date: "2026-06-30", tag: "all", timezone: "Asia/Shanghai", generatedAt: "stale", channels: [] },
+        generatedAt: "stale-v1",
+      },
+    });
+
+    const publishedRes = await GET(new Request("https://infinitum.example.com/api/bot/digest?date=2026-06-30"));
+    expect(publishedRes.status).toBe(200);
+    const publishedBody = await publishedRes.json();
+    expect(publishedBody.generatedAt).not.toBe("stale-v1");
+    expect(publishedBody.dailyReport.exists).toBe(true);
+    expect("candidateReview" in publishedBody.dailyReport).toBe(false);
+    expect("excludedAssessDuplicates" in publishedBody.dailyReport).toBe(false);
+    expect(publishedBody.dailyReport.excludedRecentDuplicates).toEqual([
+      {
+        title: "重复事件标题",
+        excludedReason: "近 7 天日报已覆盖相同或高度相似事件",
+        matchedRecentDate: "2026-06-29",
+        matchedRecentTitle: "昨日同主题事件",
+        clusterId: "cluster-dup-1",
+        isFollowUp: true,
+        newItemCountOnDate: 2,
+        newSourceCountOnDate: 1,
+      },
+      {
+        title: "历史精简重复项",
+        excludedReason: "近 7 天日报已覆盖相同或高度相似事件",
+        matchedRecentDate: null,
+        matchedRecentTitle: null,
+        clusterId: null,
+        isFollowUp: false,
+        newItemCountOnDate: 0,
+        newSourceCountOnDate: 0,
+      },
+    ]);
+  });
+
+  it("marks originalLinks inherited from aggregation parent URLs via one batch query and keeps independent URLs unchanged", async () => {
+    vi.stubEnv("SITE_URL", "https://infinitum.example.com");
+
+    const group = await prisma.sourceGroup.create({ data: { id: "g-agg", name: "聚合测试组", sortOrder: 0 } });
+    await updateEventBriefingConfig({
+      minRankScore: 0,
+      channels: [
+        { id: "important", name: "重点事件", sourceGroupIds: [group.id], enabled: true, sortOrder: 0, dailyReportMinQuota: 50 },
+      ],
+    });
+    const source = await prisma.source.create({
+      data: { id: "s-agg", name: "AI Roundup", rssUrl: "https://roundup.example/feed", siteUrl: "https://roundup.example", groupId: group.id },
+    });
+
+    await prisma.item.createMany({
+      data: [
+        {
+          id: "agg-parent-1",
+          sourceId: source.id,
+          originalUrl: "https://roundup.example/daily-2026-06-30/",
+          canonicalUrl: "https://roundup.example/daily-2026-06-30",
+          urlHash: "h-agg-parent-1",
+          originalTitle: "2026-06-30 AI 资讯合集",
+          summaryText: "每日合集",
+          qualityScore: 80,
+          publishedAt: new Date("2026-06-30T06:00:00.000Z"),
+          createdAt: new Date("2026-06-30T06:05:00.000Z"),
+          status: "processed",
+          moderationStatus: "allowed",
+          isAggregation: true,
+        },
+        {
+          id: "agg-parent-2",
+          sourceId: source.id,
+          originalUrl: "https://weekly.example/issue-42",
+          canonicalUrl: "https://weekly.example/issue-42",
+          urlHash: "h-agg-parent-2",
+          originalTitle: "AI 周刊第 42 期",
+          summaryText: "每周合集",
+          qualityScore: 80,
+          publishedAt: new Date("2026-06-30T05:00:00.000Z"),
+          createdAt: new Date("2026-06-30T05:05:00.000Z"),
+          status: "processed",
+          moderationStatus: "allowed",
+          isAggregation: true,
+        },
+      ],
+    });
+
+    await prisma.item.createMany({
+      data: [
+        {
+          id: "agg-child-inherited-1",
+          sourceId: source.id,
+          parentItemId: "agg-parent-1",
+          originalUrl: "https://roundup.example/daily-2026-06-30",
+          canonicalUrl: "https://roundup.example/daily-2026-06-30",
+          urlHash: "h-agg-child-inherited-1",
+          originalTitle: "子事件 A（继承父 URL）",
+          summaryText: "无独立原文 URL，回退至父通稿 URL。",
+          qualityScore: 92,
+          publishedAt: new Date("2026-06-30T08:00:00.000Z"),
+          createdAt: new Date("2026-06-30T08:05:00.000Z"),
+          status: "processed",
+          moderationStatus: "allowed",
+          isAggregation: false,
+        },
+        {
+          id: "agg-child-independent",
+          sourceId: source.id,
+          parentItemId: "agg-parent-1",
+          originalUrl: "https://openai.example/blog/independent-post",
+          canonicalUrl: "https://openai.example/blog/independent-post",
+          urlHash: "h-agg-child-independent",
+          originalTitle: "子事件 B（独立原文 URL）",
+          summaryText: "拥有独立原文 URL。",
+          qualityScore: 90,
+          publishedAt: new Date("2026-06-30T07:30:00.000Z"),
+          createdAt: new Date("2026-06-30T07:35:00.000Z"),
+          status: "processed",
+          moderationStatus: "allowed",
+          isAggregation: false,
+        },
+        {
+          id: "agg-child-inherited-2",
+          sourceId: source.id,
+          parentItemId: "agg-parent-2",
+          originalUrl: "https://WEEKLY.EXAMPLE/issue-42#event-2",
+          canonicalUrl: "https://weekly.example/issue-42",
+          urlHash: "h-agg-child-inherited-2",
+          originalTitle: "子事件 C（继承父 URL 带 hash/大小写差异）",
+          summaryText: "等价于父通稿 URL。",
+          qualityScore: 88,
+          publishedAt: new Date("2026-06-30T07:00:00.000Z"),
+          createdAt: new Date("2026-06-30T07:05:00.000Z"),
+          status: "processed",
+          moderationStatus: "allowed",
+          isAggregation: false,
+        },
+        {
+          id: "standalone-item",
+          sourceId: source.id,
+          originalUrl: "https://standalone.example/news-1",
+          canonicalUrl: "https://standalone.example/news-1",
+          urlHash: "h-standalone-item",
+          originalTitle: "普通独立新闻",
+          summaryText: "非聚合拆分条目。",
+          qualityScore: 85,
+          publishedAt: new Date("2026-06-30T06:30:00.000Z"),
+          createdAt: new Date("2026-06-30T06:35:00.000Z"),
+          status: "processed",
+          moderationStatus: "allowed",
+          isAggregation: false,
+        },
+      ],
+    });
+
+    const itemFindManySpy = vi.spyOn(prisma.item, "findMany");
+    try {
+      const response = await GET(new Request("https://infinitum.example.com/api/bot/digest?date=2026-06-30"));
+      expect(response.status).toBe(200);
+      const body = await response.json();
+      const entries = body.briefing.channels[0].entries as Array<{
+        id: string;
+        originalLinks: Array<Record<string, unknown>>;
+      }>;
+
+      const byId = new Map(entries.map((entry) => [entry.id, entry]));
+
+      expect(byId.get("agg-child-inherited-1")?.originalLinks).toEqual([
+        {
+          title: "子事件 A（继承父 URL）",
+          sourceName: "AI Roundup",
+          url: "https://roundup.example/daily-2026-06-30",
+          publishedAt: "2026-06-30T08:00:00.000Z",
+          inheritedFromParent: true,
+        },
+      ]);
+
+      expect(byId.get("agg-child-independent")?.originalLinks).toEqual([
+        {
+          title: "子事件 B（独立原文 URL）",
+          sourceName: "AI Roundup",
+          url: "https://openai.example/blog/independent-post",
+          publishedAt: "2026-06-30T07:30:00.000Z",
+        },
+      ]);
+      expect("inheritedFromParent" in (byId.get("agg-child-independent")?.originalLinks[0] ?? {})).toBe(false);
+
+      expect(byId.get("agg-child-inherited-2")?.originalLinks).toEqual([
+        {
+          title: "子事件 C（继承父 URL 带 hash/大小写差异）",
+          sourceName: "AI Roundup",
+          url: "https://WEEKLY.EXAMPLE/issue-42#event-2",
+          publishedAt: "2026-06-30T07:00:00.000Z",
+          inheritedFromParent: true,
+        },
+      ]);
+
+      expect(byId.get("standalone-item")?.originalLinks).toEqual([
+        {
+          title: "普通独立新闻",
+          sourceName: "AI Roundup",
+          url: "https://standalone.example/news-1",
+          publishedAt: "2026-06-30T06:30:00.000Z",
+        },
+      ]);
+
+      // Verify parent URL lookup was executed as a single batch query (not N+1)
+      const parentLookupCalls = itemFindManySpy.mock.calls.filter(([args]) => {
+        const where = args?.where as { id?: { in?: string[] } } | undefined;
+        return Array.isArray(where?.id?.in);
+      });
+      expect(parentLookupCalls).toHaveLength(1);
+      expect((parentLookupCalls[0]?.[0]?.where as { id: { in: string[] } }).id.in.sort()).toEqual([
+        "agg-parent-1",
+        "agg-parent-2",
+      ]);
+    } finally {
       itemFindManySpy.mockRestore();
     }
   });

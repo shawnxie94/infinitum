@@ -1,10 +1,12 @@
+import { areEquivalentContentUrls } from "@/lib/aggregation/persist";
 import { normalizeDailyReportContent } from "@/lib/daily-report/content";
 import { getTodayDailyReportDate, normalizeDailyReportDate } from "@/lib/daily-report/date";
 import { buildDailyReportExportMarkdown } from "@/lib/daily-report/export";
-import { getDailyReportByDate } from "@/lib/daily-report/repository";
+import { getPublishedDailyReportForDigest } from "@/lib/daily-report/repository";
 import { normalizeDailyReportSourceUrl } from "@/lib/daily-report/source-url";
 import { DAILY_REPORT_TIMEZONE } from "@/lib/daily-report/types";
 import { withEventBriefingCache } from "@/lib/events/cache";
+import { listItemOriginalUrlsByIds } from "@/lib/events/repository";
 import { getAllChannelEventBriefings } from "@/lib/events/service";
 import type { EventBriefingEntryDTO } from "@/lib/events/types";
 import { getSiteOrigin } from "@/lib/seo/metadata";
@@ -13,7 +15,7 @@ export const dynamic = "force-dynamic";
 
 const MIN_CHANNEL_LIMIT = 1;
 const MAX_CHANNEL_LIMIT = 200;
-const BOT_DIGEST_CACHE_PREFIX = "bot-digest:v1:";
+const BOT_DIGEST_CACHE_PREFIX = "bot-digest:v2:";
 const BOT_DIGEST_TODAY_CACHE_TTL_MS = 2 * 60 * 1000;
 const BOT_DIGEST_HISTORICAL_CACHE_TTL_MS = 5 * 60 * 1000;
 const PUBLIC_CACHE_CONTROL = "public, s-maxage=120, stale-while-revalidate=300";
@@ -82,13 +84,31 @@ function parseIncludeMarkdown(raw: string | null) {
   return true;
 }
 
-function buildOriginalLinks(entry: EventBriefingEntryDTO) {
+function isInheritedParentUrl(itemUrl: string, parentUrl: string | undefined): boolean {
+  if (!parentUrl) {
+    return false;
+  }
+
+  if (areEquivalentContentUrls(itemUrl, parentUrl)) {
+    return true;
+  }
+
+  const normalizedItemUrl = normalizeDailyReportSourceUrl(itemUrl);
+  const normalizedParentUrl = normalizeDailyReportSourceUrl(parentUrl);
+  return Boolean(normalizedItemUrl && normalizedItemUrl === normalizedParentUrl);
+}
+
+function buildOriginalLinks(
+  entry: EventBriefingEntryDTO,
+  parentOriginalUrlById: ReadonlyMap<string, string>,
+) {
   const seen = new Set<string>();
   const links: Array<{
     title: string;
     sourceName: string;
     url: string;
     publishedAt: string;
+    inheritedFromParent?: true;
   }> = [];
 
   for (const item of entry.items) {
@@ -97,18 +117,26 @@ function buildOriginalLinks(entry: EventBriefingEntryDTO) {
       continue;
     }
     seen.add(key);
+    const parentUrl = item.parentItemId ? parentOriginalUrlById.get(item.parentItemId) : undefined;
+    const inheritedFromParent = isInheritedParentUrl(item.originalUrl, parentUrl);
     links.push({
       title: item.title,
       sourceName: item.sourceName,
       url: item.originalUrl,
       publishedAt: item.publishedAt,
+      ...(inheritedFromParent ? { inheritedFromParent: true as const } : {}),
     });
   }
 
   return links;
 }
 
-function toDigestBriefingEntry(entry: EventBriefingEntryDTO, rank: number, siteOrigin: string) {
+function toDigestBriefingEntry(
+  entry: EventBriefingEntryDTO,
+  rank: number,
+  siteOrigin: string,
+  parentOriginalUrlById: ReadonlyMap<string, string>,
+) {
   return {
     rank,
     id: entry.id,
@@ -125,7 +153,7 @@ function toDigestBriefingEntry(entry: EventBriefingEntryDTO, rank: number, siteO
     isFollowUp: entry.isFollowUp,
     updatedAt: entry.latestEffectiveAt ?? entry.latestCreatedAt,
     siteUrl: new URL(entry.detailHref, siteOrigin).toString(),
-    originalLinks: buildOriginalLinks(entry),
+    originalLinks: buildOriginalLinks(entry, parentOriginalUrlById),
   };
 }
 
@@ -136,16 +164,28 @@ async function loadDailyDigestBase(date: string) {
   return withEventBriefingCache(
     `${BOT_DIGEST_CACHE_PREFIX}${date}`,
     async () => {
-      const [report, allBriefings] = await Promise.all([
-        getDailyReportByDate(date, false),
+      const [digestReport, allBriefings] = await Promise.all([
+        getPublishedDailyReportForDigest(date),
         getAllChannelEventBriefings({ date, tag: "all" }),
       ]);
+      const report = digestReport?.report ?? null;
+      const excludedRecentDuplicates = digestReport?.excludedRecentDuplicates ?? [];
+      const parentItemIds = allBriefings.channels.flatMap(({ entries }) =>
+        entries.flatMap((entry) =>
+          entry.items
+            .map((item) => item.parentItemId)
+            .filter((parentId): parentId is string => Boolean(parentId)),
+        ),
+      );
+      const parentOriginalUrlById = await listItemOriginalUrlsByIds(parentItemIds);
 
       return {
         report,
+        excludedRecentDuplicates,
         renderedMarkdown: report ? buildDailyReportExportMarkdown(report) : null,
         blocks: report ? normalizeDailyReportContent(report.content).blocks : [],
         allBriefings,
+        parentOriginalUrlById,
         generatedAt: new Date().toISOString(),
       };
     },
@@ -195,7 +235,15 @@ export async function GET(request: Request) {
   const includeMarkdown = parseIncludeMarkdown(searchParams.get("includeMarkdown"));
   const siteOrigin = getSiteOrigin(request.headers);
 
-  const { report, renderedMarkdown, blocks, allBriefings, generatedAt } = await loadDailyDigestBase(date);
+  const {
+    report,
+    excludedRecentDuplicates,
+    renderedMarkdown,
+    blocks,
+    allBriefings,
+    parentOriginalUrlById,
+    generatedAt,
+  } = await loadDailyDigestBase(date);
 
   const dailyReportUrl = new URL(`/daily/${date}`, siteOrigin).toString();
   const exportMarkdownUrl = new URL(`/api/daily/${date}/export.md`, siteOrigin).toString();
@@ -220,6 +268,7 @@ export async function GET(request: Request) {
           topic: source.topic,
           publishedAt: source.publishedAt ?? null,
         })),
+        excludedRecentDuplicates,
         publishedAt: report.publishedAt,
         generatedAt: report.generatedAt,
       }
@@ -234,6 +283,7 @@ export async function GET(request: Request) {
         renderedMarkdown: null,
         blocks: [],
         sources: [],
+        excludedRecentDuplicates: [],
         publishedAt: null,
         generatedAt: null,
       };
@@ -251,7 +301,9 @@ export async function GET(request: Request) {
       totalCount: entries.length,
       returnedCount: limitedEntries.length,
       truncated: limitedEntries.length < entries.length,
-      entries: limitedEntries.map((entry, index) => toDigestBriefingEntry(entry, index + 1, siteOrigin)),
+      entries: limitedEntries.map((entry, index) =>
+        toDigestBriefingEntry(entry, index + 1, siteOrigin, parentOriginalUrlById),
+      ),
     };
   });
 

@@ -172,15 +172,53 @@ export function matchesRecentDailyReportSoftDuplicate(
   return sameAction || sameDate || missingDate || titleSimilarity >= 0.62;
 }
 
+function buildRecentSourceTopicGroupKey(date: string, topic: string | null | undefined) {
+  const normalizedTopic = normalizeOptionalDailyReportText(topic);
+  if (!date || !normalizedTopic) {
+    return null;
+  }
+
+  return `${date}\u0000${normalizedTopic}`;
+}
+
+function isCandidateEligibleForFollowUpExemption(candidate: DailyReportCandidate) {
+  return Boolean(
+    candidate.clusterId &&
+      candidate.isFollowUp &&
+      ((candidate.newItemCountOnDate ?? 0) > 0 || (candidate.newSourceCountOnDate ?? 0) > 0),
+  );
+}
+
+function collectExemptSameClusterTopicGroups(
+  candidate: DailyReportCandidate,
+  recentSources: RecentDailyReportSourceSnapshot[],
+): Set<string> {
+  const groups = new Set<string>();
+  if (!isCandidateEligibleForFollowUpExemption(candidate)) {
+    return groups;
+  }
+
+  for (const recentSource of recentSources) {
+    if (recentSource.clusterId && recentSource.clusterId === candidate.clusterId) {
+      const groupKey = buildRecentSourceTopicGroupKey(recentSource.date, recentSource.topic);
+      if (groupKey) {
+        groups.add(groupKey);
+      }
+    }
+  }
+
+  return groups;
+}
+
 export function matchesRecentDailyReportSource(
   candidate: DailyReportCandidate,
   recentSource: RecentDailyReportSourceSnapshot,
+  options?: { exemptSiblingTopicGroups?: ReadonlySet<string> },
 ) {
   const sameCluster = Boolean(candidate.clusterId && recentSource.clusterId && candidate.clusterId === recentSource.clusterId);
   const isMeaningfulFollowUp = Boolean(
     sameCluster &&
-      candidate.isFollowUp &&
-      ((candidate.newItemCountOnDate ?? 0) > 0 || (candidate.newSourceCountOnDate ?? 0) > 0),
+      isCandidateEligibleForFollowUpExemption(candidate),
   );
 
   if (isMeaningfulFollowUp) {
@@ -197,13 +235,35 @@ export function matchesRecentDailyReportSource(
       (!recentSource.sourceKey || recentSourceKey === `item:${recentSource.itemId}`),
   );
 
+  if ((recentSourceKey && candidateSourceKey === recentSourceKey) || hasSameItemSourceKey || sameCluster) {
+    return true;
+  }
+
+  if (!recentSource.clusterId && options?.exemptSiblingTopicGroups && options.exemptSiblingTopicGroups.size > 0) {
+    const groupKey = buildRecentSourceTopicGroupKey(recentSource.date, recentSource.topic);
+    if (groupKey && options.exemptSiblingTopicGroups.has(groupKey)) {
+      return false;
+    }
+  }
+
   return Boolean(
-    (recentSourceKey && candidateSourceKey === recentSourceKey) ||
-      hasSameItemSourceKey ||
-      sameCluster ||
-      matchesRecentDailyReportEvent(candidate, recentSource) ||
+    matchesRecentDailyReportEvent(candidate, recentSource) ||
       matchesRecentDailyReportSoftDuplicate(candidate, recentSource),
   );
+}
+
+export function findMatchingRecentDailyReportSource(
+  candidate: DailyReportCandidate,
+  recentSources: RecentDailyReportSourceSnapshot[],
+): RecentDailyReportSourceSnapshot | null {
+  if (recentSources.length === 0) {
+    return null;
+  }
+
+  const exemptSiblingTopicGroups = collectExemptSameClusterTopicGroups(candidate, recentSources);
+  const options = exemptSiblingTopicGroups.size > 0 ? { exemptSiblingTopicGroups } : undefined;
+
+  return recentSources.find((recentSource) => matchesRecentDailyReportSource(candidate, recentSource, options)) ?? null;
 }
 
 export function filterRecentDailyReportDuplicates(
@@ -216,7 +276,7 @@ export function filterRecentDailyReportDuplicates(
   const eligibleCandidates = recentSources.length === 0
     ? candidates
     : candidates.filter(
-        (candidate) => !recentSources.some((recentSource) => matchesRecentDailyReportSource(candidate, recentSource)),
+        (candidate) => !findMatchingRecentDailyReportSource(candidate, recentSources),
       );
 
   return compactDailyReportCandidates(

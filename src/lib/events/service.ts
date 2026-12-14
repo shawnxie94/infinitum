@@ -261,6 +261,7 @@ function toEntryDTO(input: {
       : {}),
     items: input.candidate.items.map((item) => ({
       id: item.id,
+      ...(item.parentItemId ? { parentItemId: item.parentItemId } : {}),
       title: item.title,
       summary: item.summary,
       sourceName: item.sourceName,

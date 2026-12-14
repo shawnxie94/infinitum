@@ -5,9 +5,8 @@ import { type RecentDailyReportSourceSnapshot } from "@/lib/daily-report/reposit
 import { type DailyReportCandidate, type DailyReportCandidateSnapshotEntry, type DailyReportCandidateAssessment, type DailyReportAssessDuplicateSnapshotEntry, type DailyReportPlan, type DailyReportContent, type RecentDailyReportTopic } from "@/lib/daily-report/types";
 import { buildDailyReportCandidateBriefs } from "@/lib/daily-report/planning";
 import { normalizeDailyReportTemplateConfig } from "@/lib/daily-report/template";
-import { matchesRecentDailyReportSource } from "@/lib/daily-report/recent-duplicates";
+import { findMatchingRecentDailyReportSource, normalizeDailyReportComparableText } from "@/lib/daily-report/recent-duplicates";
 import { DAILY_REPORT_RECENT_TOPIC_CONTEXT_LIMIT } from "@/lib/daily-report/report-input";
-import { normalizeDailyReportComparableText } from "@/lib/daily-report/recent-duplicates";
 
 
 export function toCandidateSnapshotEntry(candidate: DailyReportCandidate): DailyReportCandidateSnapshotEntry {
@@ -152,7 +151,7 @@ export function buildDailyReportExcludedRecentDuplicateSnapshots(
   recentSources: RecentDailyReportSourceSnapshot[],
 ) {
   return candidates.flatMap((candidate) => {
-    const matchedRecentSource = recentSources.find((recentSource) => matchesRecentDailyReportSource(candidate, recentSource));
+    const matchedRecentSource = findMatchingRecentDailyReportSource(candidate, recentSources);
     if (!matchedRecentSource) {
       return [];
     }

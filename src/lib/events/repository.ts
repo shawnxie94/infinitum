@@ -48,6 +48,7 @@ function getItemSummary(item: PublicItemRow) {
 function toCandidateItem(item: PublicItemRow): EventCandidateItem {
   return {
     id: item.id,
+    parentItemId: item.parentItemId,
     title: getDisplayTitle(item.originalTitle, item.translatedTitle),
     summary: getItemSummary(item),
     sourceName: item.source.name,
@@ -122,6 +123,7 @@ async function listDailyPublicItems(range: EventBriefingDateRange, options: List
     },
     select: {
       id: true,
+      parentItemId: true,
       clusterId: true,
       originalUrl: true,
       originalTitle: true,
@@ -218,6 +220,7 @@ async function listClusterPublicMembers(clusterIds: string[], range: EventBriefi
     },
     select: {
       id: true,
+      parentItemId: true,
       clusterId: true,
       originalUrl: true,
       originalTitle: true,
@@ -532,4 +535,23 @@ export async function listEventBriefingCandidates(
   return {
     candidates: [...clusterCandidates, ...singleCandidates],
   };
+}
+
+export async function listItemOriginalUrlsByIds(itemIds: string[]): Promise<Map<string, string>> {
+  const uniqueIds = [...new Set(itemIds.filter(Boolean))];
+  if (uniqueIds.length === 0) {
+    return new Map();
+  }
+
+  const rows = await prisma.item.findMany({
+    where: {
+      id: { in: uniqueIds },
+    },
+    select: {
+      id: true,
+      originalUrl: true,
+    },
+  });
+
+  return new Map(rows.map((row) => [row.id, row.originalUrl]));
 }

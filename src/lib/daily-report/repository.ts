@@ -12,6 +12,7 @@ import {
   type DailyReportCandidate,
   type DailyReportContent,
   type DailyReportDetailDTO,
+  type DailyReportExcludedRecentDuplicatePublicDTO,
   type DailyReportListItemDTO,
 } from "@/lib/daily-report/types";
 import { stripDailyReportGeneratedLabel } from "@/lib/daily-report/validator";
@@ -348,6 +349,52 @@ export async function listRecentDailyReportSourceSnapshots(
 
 function parseContent(summaryJson: string): DailyReportContent {
   return normalizeDailyReportContent(JSON.parse(summaryJson));
+}
+
+export function parseDailyReportExcludedRecentDuplicates(
+  candidateSnapshot: string | null,
+): DailyReportExcludedRecentDuplicatePublicDTO[] {
+  if (!candidateSnapshot) {
+    return [];
+  }
+
+  try {
+    const parsed = JSON.parse(candidateSnapshot) as unknown;
+    const snapshot = parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? parsed as Record<string, unknown>
+      : null;
+
+    if (!snapshot || !Array.isArray(snapshot.excludedRecentDuplicates)) {
+      return [];
+    }
+
+    return snapshot.excludedRecentDuplicates.flatMap((candidate) => {
+      if (!candidate || typeof candidate !== "object") {
+        return [];
+      }
+      const entry = candidate as Record<string, unknown>;
+      if (typeof entry.title !== "string" || typeof entry.excludedReason !== "string") {
+        return [];
+      }
+
+      return [{
+        title: entry.title,
+        excludedReason: entry.excludedReason,
+        matchedRecentDate: typeof entry.matchedRecentDate === "string" ? entry.matchedRecentDate : null,
+        matchedRecentTitle: typeof entry.matchedRecentTitle === "string" ? entry.matchedRecentTitle : null,
+        clusterId: typeof entry.clusterId === "string" ? entry.clusterId : null,
+        isFollowUp: typeof entry.isFollowUp === "boolean" ? entry.isFollowUp : false,
+        newItemCountOnDate: typeof entry.newItemCountOnDate === "number" && Number.isFinite(entry.newItemCountOnDate)
+          ? entry.newItemCountOnDate
+          : 0,
+        newSourceCountOnDate: typeof entry.newSourceCountOnDate === "number" && Number.isFinite(entry.newSourceCountOnDate)
+          ? entry.newSourceCountOnDate
+          : 0,
+      }];
+    });
+  } catch {
+    return [];
+  }
 }
 
 function parseDailyReportCandidateReview(
@@ -709,6 +756,69 @@ async function listDailyReportArchiveWeeksUncached(input: {
       count: counts.get(week.key) ?? 0,
     }))
     .filter((week) => week.count > 0);
+}
+
+export type PublishedDailyReportDigestData = {
+  report: DailyReportDetailDTO;
+  excludedRecentDuplicates: DailyReportExcludedRecentDuplicatePublicDTO[];
+};
+
+export async function getPublishedDailyReportForDigest(
+  date: string,
+): Promise<PublishedDailyReportDigestData | null> {
+  const cacheVersion = await getDailyReportCacheVersion(false);
+
+  return withDailyReportCache(`daily:digest:${cacheVersion}:${date}`, async () => {
+    const report = await prisma.dailyReport.findUnique({
+      where: {
+        date_timezone: {
+          date,
+          timezone: DAILY_REPORT_TIMEZONE,
+        },
+      },
+      include: {
+        sources: {
+          orderBy: [{ sectionName: "asc" }, { sourceNumber: "asc" }, { sourceName: "asc" }],
+        },
+        _count: {
+          select: { sources: true },
+        },
+      },
+    });
+
+    if (!report || report.status !== "published") {
+      return null;
+    }
+
+    return {
+      report: {
+        ...toListItem(report),
+        closingThought: stripDailyReportGeneratedLabel(report.closingThought),
+        content: parseContent(report.summaryJson),
+        renderedMarkdown: report.renderedMarkdown,
+        sources: report.sources.map((source) => ({
+          id: source.id,
+          sourceNumber: source.sourceNumber,
+          sourceSummary: source.sourceSummary,
+          sourceQualityScore: source.sourceQualityScore,
+          itemId: source.itemId,
+          clusterId: source.clusterId,
+          sourceName: source.sourceName,
+          title: source.title,
+          url: source.url,
+          sectionName: source.sectionName,
+          topic: source.topic,
+          publishedAt: source.sourcePublishedAt?.toISOString() ?? null,
+          capturedAt: source.sourceCapturedAt?.toISOString() ?? null,
+          publishedAtKnown: source.sourcePublishedAtKnown,
+        })),
+        previous: null,
+        next: null,
+        candidateReview: null,
+      },
+      excludedRecentDuplicates: parseDailyReportExcludedRecentDuplicates(report.candidateSnapshot),
+    };
+  });
 }
 
 export async function getDailyReportByDate(date: string, isAdmin: boolean): Promise<DailyReportDetailDTO | null> {

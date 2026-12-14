@@ -412,6 +412,17 @@ export type DailyReportExcludedCandidateSnapshotEntry = DailyReportCandidateSnap
   matchedRecentTitle: string | null;
 };
 
+export type DailyReportExcludedRecentDuplicatePublicDTO = {
+  title: string;
+  excludedReason: string;
+  matchedRecentDate: string | null;
+  matchedRecentTitle: string | null;
+  clusterId: string | null;
+  isFollowUp: boolean;
+  newItemCountOnDate: number;
+  newSourceCountOnDate: number;
+};
+
 export type DailyReportAssessDuplicateSnapshotEntry = DailyReportCandidateSnapshotEntry & {
   relevanceScore: number;
   suggestedBlockKey: string | null;

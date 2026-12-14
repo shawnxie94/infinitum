@@ -85,6 +85,7 @@ export type AllChannelEventBriefingsDTO = {
 
 export type EventBriefingItemDTO = {
   id: string;
+  parentItemId?: string | null;
   title: string;
   summary: string;
   sourceName: string;
@@ -122,6 +123,7 @@ export type EventCandidateSource = {
 
 export type EventCandidateItem = {
   id: string;
+  parentItemId?: string | null;
   title: string;
   summary: string;
   sourceName: string;
