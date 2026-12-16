@@ -16,6 +16,8 @@ const sourceSchema = z.object({
   aiParsingEnabled: z.boolean().default(true),
   aggregationEnabled: z.boolean().default(true),
   aggregationDetectionEnabled: z.boolean().default(false),
+  weight: z.number().int().min(10).max(200).default(100),
+  isPrimary: z.boolean().default(false),
   groupId: z.string().nullable().optional(),
 });
 

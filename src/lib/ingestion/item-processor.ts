@@ -664,6 +664,8 @@ export async function processFeedItem({
       const understanding = await aiProvider.understandItem(understandingInput, {
         title: originalTitle,
         sourceName,
+        author,
+        originalUrl,
         publishedAt: resolvedPublishedAt.value.toISOString().slice(0, 10),
         translateTitle,
       });

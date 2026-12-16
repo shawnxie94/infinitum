@@ -49,6 +49,7 @@ export function toDailyReportEvidenceItem(item: EventBriefingItemDTO) {
   return {
     title: item.title,
     sourceName: item.sourceName,
+    author: item.author ?? null,
     summary: item.summary,
     url: item.originalUrl,
     publishedAt: item.publishedAt,
@@ -94,6 +95,7 @@ export function eventBriefingEntryToDailyReportCandidate(
     title: entry.title,
     itemTitle: representativeItem.title,
     sourceName: representativeItem.sourceName,
+    author: representativeItem.author ?? null,
     url: representativeItem.originalUrl,
     summary: entry.summary,
     qualityScore: entry.qualityScore,
@@ -293,6 +295,41 @@ export function buildDailyReportCandidateCoverage(
     warnings.push("selected_candidates_miss_same_day_updates");
   }
 
+  const channelCoverageMap = new Map<string, {
+    channelId: string;
+    channelName: string;
+    configuredMinQuota: number | null;
+    sampledCount: number;
+    selectedCount: number;
+  }>();
+  for (const candidate of candidates) {
+    const channelId = candidate.channelId?.trim();
+    if (!channelId) continue;
+    const existing = channelCoverageMap.get(channelId);
+    const isSelected = selectedIds.has(candidate.id);
+    if (existing) {
+      existing.sampledCount += 1;
+      if (isSelected) existing.selectedCount += 1;
+      if (
+        existing.configuredMinQuota === null &&
+        typeof candidate.channelDailyReportMinQuota === "number"
+      ) {
+        existing.configuredMinQuota = candidate.channelDailyReportMinQuota;
+      }
+    } else {
+      channelCoverageMap.set(channelId, {
+        channelId,
+        channelName: candidate.channelName?.trim() || channelId,
+        configuredMinQuota: candidate.channelDailyReportMinQuota ?? null,
+        sampledCount: 1,
+        selectedCount: isSelected ? 1 : 0,
+      });
+    }
+  }
+  const sampledByChannel = channelCoverageMap.size > 0
+    ? [...channelCoverageMap.values()]
+    : undefined;
+
   return {
     candidateCount: candidates.length,
     selectedCount: selectedCandidates.length,
@@ -302,6 +339,7 @@ export function buildDailyReportCandidateCoverage(
     selectedSameDayCount,
     lowRankSelectedCount: selectedCandidates.filter((candidate) => !topRankIds.has(candidate.id)).length,
     warnings,
+    ...(sampledByChannel ? { sampledByChannel } : {}),
   };
 }
 

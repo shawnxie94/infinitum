@@ -138,6 +138,7 @@ export async function listDailyReportCandidates(
       clusterId: true,
       originalTitle: true,
       translatedTitle: true,
+      author: true,
       originalUrl: true,
       summaryText: true,
       rssExcerpt: true,
@@ -169,6 +170,7 @@ export async function listDailyReportCandidates(
       clusterId: item.clusterId,
       originalTitle: item.originalTitle,
       translatedTitle: item.translatedTitle,
+      author: item.author,
       originalUrl: item.originalUrl,
       summaryText: item.summaryText,
       rssExcerpt: item.rssExcerpt,
@@ -262,6 +264,7 @@ export async function listDailyReportCandidates(
       title: getDisplayTitle(item.originalTitle, item.translatedTitle),
       itemTitle: getDisplayTitle(item.originalTitle, item.translatedTitle),
       sourceName: item.source.name,
+      author: item.author ?? null,
       url: item.originalUrl,
       summary: getDisplaySummary(item.summaryText, item.rssExcerpt, item.fullText ?? item.rssContent),
       qualityScore: item.qualityScore,
@@ -463,6 +466,27 @@ function parseDailyReportCandidateReview(
     const candidateCoverage = rawCoverage && typeof rawCoverage === "object"
       ? rawCoverage as Record<string, unknown>
       : null;
+    const parsedSampledByChannel = candidateCoverage && Array.isArray(candidateCoverage.sampledByChannel)
+      ? candidateCoverage.sampledByChannel.flatMap((raw) => {
+          if (!raw || typeof raw !== "object") return [];
+          const row = raw as Record<string, unknown>;
+          if (
+            typeof row.channelId !== "string" ||
+            typeof row.channelName !== "string" ||
+            typeof row.sampledCount !== "number" ||
+            typeof row.selectedCount !== "number"
+          ) {
+            return [];
+          }
+          return [{
+            channelId: row.channelId,
+            channelName: row.channelName,
+            configuredMinQuota: typeof row.configuredMinQuota === "number" ? row.configuredMinQuota : null,
+            sampledCount: row.sampledCount,
+            selectedCount: row.selectedCount,
+          }];
+        })
+      : undefined;
     const parsedCoverage: DailyReportCandidateCoverageDTO | null = candidateCoverage &&
         typeof candidateCoverage.candidateCount === "number" &&
         typeof candidateCoverage.selectedCount === "number" &&
@@ -481,6 +505,9 @@ function parseDailyReportCandidateReview(
           selectedSameDayCount: candidateCoverage.selectedSameDayCount,
           lowRankSelectedCount: candidateCoverage.lowRankSelectedCount,
           warnings: candidateCoverage.warnings.filter((warning): warning is string => typeof warning === "string"),
+          ...(parsedSampledByChannel && parsedSampledByChannel.length > 0
+            ? { sampledByChannel: parsedSampledByChannel }
+            : {}),
         }
       : null;
 

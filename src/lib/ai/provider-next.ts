@@ -31,6 +31,7 @@ import { ENTITY_ALIAS_DECISIONS_SCHEMA } from "@/lib/ai/protocols/entity-alias";
 import type { JsonCompleteRequest, StageContext, StageValidationFeedback } from "@infinitum/ai/provider/types";
 import {
   getFallbackUnderstanding,
+  ITEM_UNDERSTANDING_ATTRIBUTION_GUARDRAIL_RULE,
   normalizeAggregationSplitMaxEvents,
   parseItemUnderstandingOutput,
 } from "@/lib/ai/protocols/item-understanding";
@@ -243,6 +244,7 @@ export function createAiProvider(
       .trim(),
     eventTypePromptBlock,
     renderQualityRubricPrompt(itemUnderstandingQualityRubric),
+    ITEM_UNDERSTANDING_ATTRIBUTION_GUARDRAIL_RULE,
     ITEM_UNDERSTANDING_FIXED_OUTPUT_RULE,
   ].filter(Boolean).join("\n\n");
   const itemUnderstandingConfig = applySamplingContract("item_understanding", promptOverrides?.itemUnderstanding
@@ -366,9 +368,13 @@ export function createAiProvider(
   return {
     async understandItem(inputText, metadata) {
       const fallback = getFallbackUnderstanding(metadata);
+      const normalizedAuthor = metadata.author?.trim() || null;
+      const normalizedOriginalUrl = metadata.originalUrl?.trim() || null;
       const userContent = buildAiUserContent(itemUnderstandingConfig.userInstruction, {
         title: metadata.title,
         sourceName: metadata.sourceName ?? "未知来源",
+        ...(normalizedAuthor ? { author: normalizedAuthor } : {}),
+        ...(normalizedOriginalUrl ? { originalUrl: normalizedOriginalUrl } : {}),
         // 事件时间需要以发布时间为年份锚点：正文只给「X月X日」时模型无从推断年份。
         publishedAt: metadata.publishedAt ?? "未知",
         translateTitle: metadata.translateTitle,

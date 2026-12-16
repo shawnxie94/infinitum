@@ -157,7 +157,8 @@ describe("daily report staged provider", () => {
     expect(planUserPrompt).toContain("数量是硬约束");
     expect(planUserPrompt).toContain("topics 不是候选池");
     expect(planUserPrompt).toContain("达到 maxItems 后立即停止");
-    expect(planUserPrompt).toContain("应尽量接近 maxItems");
+    expect(planUserPrompt).toContain("可选栏目宁缺毋滥");
+    expect(planUserPrompt).not.toContain("应尽量接近 maxItems");
     expect(planUserPrompt).not.toContain('"type":"text"');
     expect(planUserPrompt).not.toContain('"title":"摘要"');
     expect(planUserPrompt).not.toContain('"headlineInstruction"');
@@ -169,6 +170,7 @@ describe("daily report staged provider", () => {
     const writeSystemPrompt = create.mock.calls[2]?.[0]?.messages?.[0]?.content as string;
     const writeUserPrompt = create.mock.calls[2]?.[0]?.messages?.[1]?.content as string;
     expect(writeSystemPrompt).toContain("每个 selectedTopics 必须生成一个 item");
+    expect(writeSystemPrompt).toContain("sourceName 仅是抓取或策展来源渠道名");
     expect(writeSystemPrompt).toContain("required=true 的 note");
     expect(writeSystemPrompt).toContain("notes 必须是 {label:string,text:string} 数组");
     expect(writeSystemPrompt).toContain("输出对象本身就是日报内容");

@@ -1209,6 +1209,8 @@ describe("AdminSettingsPanel", () => {
           enabled: true,
           aiParsingEnabled: false,
           aggregationEnabled: true, aggregationDetectionEnabled: false,
+          weight: 100,
+          isPrimary: false,
           groupId: "group-1",
         }),
       });
@@ -1340,6 +1342,8 @@ describe("AdminSettingsPanel", () => {
           enabled: false,
           aiParsingEnabled: false,
           aggregationEnabled: false, aggregationDetectionEnabled: false,
+          weight: 100,
+          isPrimary: false,
           groupId: null,
         }),
       });
@@ -1566,6 +1570,8 @@ describe("AdminSettingsPanel", () => {
           enabled: true,
           aiParsingEnabled: true,
           aggregationEnabled: false, aggregationDetectionEnabled: false,
+          weight: 100,
+          isPrimary: false,
           groupId: "group-1",
         }),
       });
@@ -1618,6 +1624,8 @@ describe("AdminSettingsPanel", () => {
           enabled: true,
           aiParsingEnabled: true,
           aggregationEnabled: true, aggregationDetectionEnabled: false,
+          weight: 100,
+          isPrimary: false,
           groupId: null,
         }),
       });

@@ -45,6 +45,33 @@ function getItemSummary(item: PublicItemRow) {
   return getDisplaySummary(item.summaryText, item.rssExcerpt, item.fullText ?? item.rssContent);
 }
 
+function summarizeCandidateSources(sources: EventCandidateSource[]) {
+  if (sources.length === 0) {
+    return {
+      maxSourceWeight: 100,
+      hasPrimarySource: false,
+    };
+  }
+
+  let maxSourceWeight = Number.NEGATIVE_INFINITY;
+  let hasPrimarySource = false;
+
+  for (const source of sources) {
+    const weight = typeof source.weight === "number" && Number.isFinite(source.weight) ? source.weight : 100;
+    if (weight > maxSourceWeight) {
+      maxSourceWeight = weight;
+    }
+    if (source.isPrimary === true) {
+      hasPrimarySource = true;
+    }
+  }
+
+  return {
+    maxSourceWeight: Number.isFinite(maxSourceWeight) ? maxSourceWeight : 100,
+    hasPrimarySource,
+  };
+}
+
 function toCandidateItem(item: PublicItemRow): EventCandidateItem {
   return {
     id: item.id,
@@ -52,6 +79,7 @@ function toCandidateItem(item: PublicItemRow): EventCandidateItem {
     title: getDisplayTitle(item.originalTitle, item.translatedTitle),
     summary: getItemSummary(item),
     sourceName: item.source.name,
+    author: item.author ?? null,
     originalUrl: item.originalUrl,
     publishedAt: item.publishedAt,
     publishedAtKnown: item.publishedAtKnown,
@@ -128,6 +156,7 @@ async function listDailyPublicItems(range: EventBriefingDateRange, options: List
       originalUrl: true,
       originalTitle: true,
       translatedTitle: true,
+      author: true,
       rssExcerpt: true,
       rssContent: true,
       fullText: true,
@@ -146,6 +175,8 @@ async function listDailyPublicItems(range: EventBriefingDateRange, options: List
           id: true,
           name: true,
           groupId: true,
+          weight: true,
+          isPrimary: true,
         },
       },
       parent: {
@@ -225,6 +256,7 @@ async function listClusterPublicMembers(clusterIds: string[], range: EventBriefi
       originalUrl: true,
       originalTitle: true,
       translatedTitle: true,
+      author: true,
       rssExcerpt: true,
       rssContent: true,
       fullText: true,
@@ -243,6 +275,8 @@ async function listClusterPublicMembers(clusterIds: string[], range: EventBriefi
           id: true,
           name: true,
           groupId: true,
+          weight: true,
+          isPrimary: true,
         },
       },
       parent: {
@@ -340,9 +374,12 @@ function buildClusterCandidate(
       id: item.source.id,
       name: item.source.name,
       groupId: item.source.groupId,
+      weight: item.source.weight,
+      isPrimary: item.source.isPrimary,
     })),
     (source) => source.id,
   );
+  const { maxSourceWeight, hasPrimarySource } = summarizeCandidateSources(sources);
   const dailySources = uniqueBy(
     dailyItems.map((item) => ({
       id: item.source.id,
@@ -396,6 +433,8 @@ function buildClusterCandidate(
     eventObject: representative.eventObject,
     eventDate: representative.eventDate,
     isFollowUp: allMembers.some((item) => effectiveTime(item) < range.start),
+    maxSourceWeight,
+    hasPrimarySource,
     entities,
     sources,
     items,
@@ -418,7 +457,10 @@ function buildSingleCandidate(item: PublicItemRow): EventBriefingCandidate {
     id: item.source.id,
     name: item.source.name,
     groupId: item.source.groupId,
+    weight: item.source.weight,
+    isPrimary: item.source.isPrimary,
   }];
+  const { maxSourceWeight, hasPrimarySource } = summarizeCandidateSources(sources);
   const title = getDisplayTitle(item.originalTitle, item.translatedTitle);
   const summary = getItemSummary(item);
 
@@ -442,6 +484,8 @@ function buildSingleCandidate(item: PublicItemRow): EventBriefingCandidate {
     eventObject: item.eventObject,
     eventDate: item.eventDate,
     isFollowUp: false,
+    maxSourceWeight,
+    hasPrimarySource,
     entities,
     sources,
     items: [toCandidateItem(item)],

@@ -108,9 +108,9 @@ describe("daily report recent duplicate filtering", () => {
     expect(buildDailyReportExcludedRecentDuplicateSnapshots([candidate], recentSources)).toHaveLength(1);
   });
 
-  it("does not relax 7-day deduplication against independent recent topics with null clusterId", () => {
+  it("delegates suspected follow-up candidates with new items to ASSESS even when recent source has null or different clusterId", () => {
     const candidate = makeCandidate();
-    const recentSources: RecentDailyReportSourceSnapshot[] = [
+    const independentNullClusterRecent: RecentDailyReportSourceSnapshot[] = [
       makeRecentSource({
         date: "2026-06-29",
         topic: "OpenAI 推出新 API 定价",
@@ -126,15 +126,74 @@ describe("daily report recent duplicate filtering", () => {
         title: "OpenAI API 定价细节曝光",
       }),
     ];
+    expect(findMatchingRecentDailyReportSource(candidate, independentNullClusterRecent)).toBeNull();
+    expect(filterRecentDailyReportDuplicates([candidate], independentNullClusterRecent)).toHaveLength(1);
 
-    const matched = findMatchingRecentDailyReportSource(candidate, recentSources);
-    expect(matched?.date).toBe("2026-06-28");
-    expect(matched?.topic).toBe("独立近期话题：API 定价调整");
-    expect(filterRecentDailyReportDuplicates([candidate], recentSources)).toEqual([]);
-    expect(buildDailyReportExcludedRecentDuplicateSnapshots([candidate], recentSources)).toHaveLength(1);
+    const differentClusterRecent: RecentDailyReportSourceSnapshot[] = [
+      makeRecentSource({
+        sourceNumber: 2,
+        sourceKey: "item:recent-other-cluster",
+        itemId: "recent-other-cluster",
+        clusterId: "cluster-2",
+        url: "https://verge.example/openai-api-pricing",
+        title: "OpenAI API 定价细节曝光",
+      }),
+    ];
+    expect(filterRecentDailyReportDuplicates([candidate], differentClusterRecent)).toHaveLength(1);
+
+    const singleItemFollowUp = makeCandidate({
+      clusterId: null,
+      isFollowUp: true,
+      newItemCountOnDate: 1,
+      newSourceCountOnDate: 1,
+    });
+    expect(filterRecentDailyReportDuplicates([singleItemFollowUp], differentClusterRecent)).toHaveLength(1);
   });
 
-  it("does not exempt null-clusterId sibling when same-cluster follow-up has no new items or sources on date", () => {
+  it("still hard-blocks exact same item/sourceKey even when isFollowUp is true", () => {
+    const candidate = makeCandidate({
+      sourceKey: "item:same-article-1",
+      itemId: "same-article-1",
+      clusterId: "cluster-1",
+      isFollowUp: true,
+      newItemCountOnDate: 1,
+      newSourceCountOnDate: 1,
+    });
+    const recentSources: RecentDailyReportSourceSnapshot[] = [
+      makeRecentSource({
+        sourceKey: "item:same-article-1",
+        itemId: "same-article-1",
+        clusterId: "cluster-1",
+      }),
+    ];
+
+    expect(findMatchingRecentDailyReportSource(candidate, recentSources)).not.toBeNull();
+    expect(filterRecentDailyReportDuplicates([candidate], recentSources)).toEqual([]);
+  });
+
+  it("does not soft-kill multi-source candidates with a distinct eventDate", () => {
+    const candidate = makeCandidate({
+      clusterId: null,
+      isFollowUp: false,
+      newItemCountOnDate: 2,
+      newSourceCountOnDate: 2,
+      eventDate: "2026-06-30",
+      title: "OpenAI API 定价政策发酵",
+      itemTitle: "OpenAI API 定价政策发酵",
+    });
+    const recentSources: RecentDailyReportSourceSnapshot[] = [
+      makeRecentSource({
+        clusterId: null,
+        eventDate: "2026-06-29",
+        title: "OpenAI API 定价政策公布",
+      }),
+    ];
+
+    expect(findMatchingRecentDailyReportSource(candidate, recentSources)).toBeNull();
+    expect(filterRecentDailyReportDuplicates([candidate], recentSources)).toHaveLength(1);
+  });
+
+  it("does not exempt follow-up candidates that have no new items or sources on date", () => {
     const candidate = makeCandidate({
       isFollowUp: true,
       newItemCountOnDate: 0,
@@ -154,36 +213,5 @@ describe("daily report recent duplicate filtering", () => {
 
     expect(findMatchingRecentDailyReportSource(candidate, recentSources)).not.toBeNull();
     expect(filterRecentDailyReportDuplicates([candidate], recentSources)).toEqual([]);
-  });
-
-  it("does not exempt sibling sources with a different non-null clusterId or null topic", () => {
-    const candidate = makeCandidate();
-
-    const differentClusterRecentSources: RecentDailyReportSourceSnapshot[] = [
-      makeRecentSource({ clusterId: "cluster-1" }),
-      makeRecentSource({
-        sourceNumber: 2,
-        sourceKey: "item:recent-other-cluster",
-        itemId: "recent-other-cluster",
-        clusterId: "cluster-2",
-        url: "https://verge.example/openai-api-pricing",
-        title: "OpenAI API 定价细节曝光",
-      }),
-    ];
-    expect(filterRecentDailyReportDuplicates([candidate], differentClusterRecentSources)).toEqual([]);
-
-    const nullTopicRecentSources: RecentDailyReportSourceSnapshot[] = [
-      makeRecentSource({ topic: null, clusterId: "cluster-1" }),
-      makeRecentSource({
-        sourceNumber: 2,
-        topic: null,
-        sourceKey: "item:recent-null-topic",
-        itemId: "recent-null-topic",
-        clusterId: null,
-        url: "https://verge.example/openai-api-pricing",
-        title: "OpenAI API 定价细节曝光",
-      }),
-    ];
-    expect(filterRecentDailyReportDuplicates([candidate], nullTopicRecentSources)).toEqual([]);
   });
 });

@@ -33,6 +33,7 @@ export type DailyReportTemplateBlock = DailyReportTemplateTextBlock | DailyRepor
 export type DailyReportTemplateConfig = {
   schemaVersion?: 3;
   headlineInstruction: string;
+  minRelevanceScore?: number | null;
   selectionRules: string[];
   recentTopicRules: string[];
   blocks: DailyReportTemplateBlock[];
@@ -383,6 +384,16 @@ function validPositiveInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0;
 }
 
+function validMinRelevanceScore(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 100;
+}
+
+function assertValidMinRelevanceScore(value: unknown) {
+  if (value !== undefined && value !== null && !validMinRelevanceScore(value)) {
+    throw new Error("最低相关性门槛 minRelevanceScore 必须是 0 到 100 的整数或 null。");
+  }
+}
+
 function normalizeNote(note: Partial<DailyReportTemplateNote>): DailyReportTemplateNote {
   return {
     label: nonEmptyText(note.label, "要点"),
@@ -424,6 +435,7 @@ export function assertStrictV3TemplateShape(value: unknown): void {
   if (typeof template.headlineInstruction !== "string" || !template.headlineInstruction.trim()) {
     throw new Error("标题规则不能为空。");
   }
+  assertValidMinRelevanceScore(template.minRelevanceScore);
   assertBoundedStringArray(template.selectionRules, "选题规则");
   if (template.selectionRules === undefined) throw new Error("选题规则必须是字符串数组。");
   if (!Array.isArray(template.recentTopicRules)) throw new Error("历史主题判断策略必须是字符串数组。");
@@ -494,10 +506,12 @@ export function normalizeDailyReportTemplateConfig(value: unknown): NormalizedDa
     if (!Array.isArray(rules) || rules.some((rule) => typeof rule !== "string")) throw new Error(`${label}必须是字符串数组。`);
     return rules.map((rule) => rule.trim()).filter(Boolean);
   };
+  assertValidMinRelevanceScore(input.minRelevanceScore);
 
   return {
     schemaVersion: DAILY_REPORT_TEMPLATE_SCHEMA_VERSION,
     headlineInstruction: nonEmptyText(input.headlineInstruction, DEFAULT_DAILY_REPORT_TEMPLATE.headlineInstruction),
+    ...(input.minRelevanceScore !== undefined ? { minRelevanceScore: input.minRelevanceScore } : {}),
     // v2/无版本历史输入：selectionRules 缺省保持空数组，AI 默认策略只经官方默认升级路径写入。
     selectionRules: normalizeRules(input.selectionRules, [], "选题规则"),
     recentTopicRules: normalizeRules(input.recentTopicRules, DEFAULT_DAILY_REPORT_TEMPLATE.recentTopicRules, "历史主题判断策略"),
@@ -630,6 +644,7 @@ export function validateDailyReportTemplateConfig(
     throw new Error("日报模板至少需要 1 个 block。");
   }
   assertNonEmptyText(template.headlineInstruction, "标题规则");
+  assertValidMinRelevanceScore(template.minRelevanceScore);
   if (!Array.isArray(template.selectionRules) || template.selectionRules.some((rule) => typeof rule !== "string")) throw new Error("选题规则必须是字符串数组。");
   if (!Array.isArray(template.recentTopicRules) || template.recentTopicRules.some((rule) => typeof rule !== "string")) throw new Error("历史主题判断策略必须是字符串数组。");
   for (const [index, block] of template.blocks.entries()) {

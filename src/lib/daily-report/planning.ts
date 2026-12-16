@@ -1,3 +1,5 @@
+import type { AiEventSignature } from "@/lib/ai/provider-types";
+import { normalizeEventSignatureForStorage } from "@/lib/clusters/normalization";
 import type {
   DailyReportTemplateSectionBlock,
   DailyReportTemplateTextBlock,
@@ -71,10 +73,15 @@ function isFiniteNumberInRange(value: unknown, minimum: number, maximum: number)
 export function validateDailyReportAssessments(
   batch: DailyReportPlanningCandidate[],
   rawAssessments: unknown,
+  options?: { minRelevanceScore?: number | null },
 ): DailyReportCandidateAssessment[] {
   if (!Array.isArray(rawAssessments)) {
     throw new Error("ASSESS 返回必须是数组。");
   }
+  const minRelevanceScore =
+    typeof options?.minRelevanceScore === "number" && Number.isFinite(options.minRelevanceScore)
+      ? options.minRelevanceScore
+      : null;
   const batchIds = new Set(batch.map((candidate) => candidate.id));
   const returnedIds = new Set<number>();
   const assessments: DailyReportCandidateAssessment[] = [];
@@ -112,12 +119,17 @@ export function validateDailyReportAssessments(
     if (historyDecision !== "duplicate" && matchedRecentTopicTitle !== null) {
       throw new Error(`ASSESS 候选 ${candidateId} 只有 historyDecision=duplicate 时才能填写 matchedRecentTopicTitle。`);
     }
+    const relevanceScore = rawAssessment.relevanceScore as number;
+    const belowMinRelevance = minRelevanceScore !== null && relevanceScore < minRelevanceScore;
     assessments.push({
       candidateId,
-      relevanceScore: rawAssessment.relevanceScore as number,
-      // A duplicate decision is a hard local boundary after the model has
-      // compared the candidate with the supplied recent topics.
-      isWorthReading: historyDecision === "duplicate" ? false : rawAssessment.isWorthReading as boolean,
+      relevanceScore,
+      // A duplicate decision or score below template.minRelevanceScore is a
+      // hard local boundary after the model has assessed the candidate.
+      isWorthReading:
+        historyDecision === "duplicate" || belowMinRelevance
+          ? false
+          : rawAssessment.isWorthReading as boolean,
       suggestedBlockKey: rawAssessment.suggestedBlockKey === null
         ? null
         : (rawAssessment.suggestedBlockKey as string).trim(),
@@ -678,6 +690,32 @@ function normalizeTopicSignal(value: string | null | undefined) {
   return value?.trim().toLocaleLowerCase() ?? "";
 }
 
+export function buildDailyReportPlanEventIdentities(
+  candidate: Pick<
+    DailyReportCandidate,
+    "clusterId" | "eventType" | "eventSubject" | "eventAction" | "eventObject" | "eventDate"
+  >,
+): Set<string> {
+  const identities = new Set<string>();
+  const clusterId = normalizeTopicSignal(candidate.clusterId);
+  if (clusterId) {
+    identities.add(`cluster:${clusterId}`);
+  }
+  const normalized = normalizeEventSignatureForStorage({
+    eventType: candidate.eventType as AiEventSignature["eventType"],
+    eventSubject: candidate.eventSubject,
+    eventAction: candidate.eventAction,
+    eventObject: candidate.eventObject,
+    eventDate: candidate.eventDate,
+  });
+  const subject = normalizeTopicSignal(normalized?.eventSubject);
+  const object = normalizeTopicSignal(normalized?.eventObject);
+  if (subject && object) {
+    identities.add(`event:${subject}:${object}`);
+  }
+  return identities;
+}
+
 function hasSharedTopicCluster(candidates: DailyReportPlanningCandidate[]) {
   const clusterCounts = new Map<string, number>();
   for (const candidate of candidates) {
@@ -782,6 +820,17 @@ export function validateDailyReportPlan(
   const selected = new Set<number>();
   const assignedTopics = new Set<string>();
   const assignedBlocks = new Set<string>();
+  const seenEventIdentityOwners = new Map<
+    string,
+    Array<{
+      topicId: string;
+      blockKey: string;
+      candidateId: number;
+      eventAction: string;
+      eventDate: string;
+    }>
+  >();
+  const reportedEventConflictPairs = new Set<string>();
   const templateSectionBlocks = sectionBlocks(template);
   const requiredMinimum = templateSectionBlocks
     .filter((block) => block.required)
@@ -840,6 +889,60 @@ export function validateDailyReportPlan(
         }
         if (selected.has(candidateId)) violations.push({ code: "duplicate_candidate", stage: "plan", topicId, candidateIds: [candidateId], message: `候选 ${candidateId} 被多个主题选择。` });
         selected.add(candidateId);
+        if (candidate) {
+          const normalizedSignature = normalizeEventSignatureForStorage({
+            eventType: candidate.eventType as AiEventSignature["eventType"],
+            eventSubject: candidate.eventSubject,
+            eventAction: candidate.eventAction,
+            eventObject: candidate.eventObject,
+            eventDate: candidate.eventDate,
+          });
+          const candidateAction = normalizeTopicSignal(normalizedSignature?.eventAction);
+          const candidateDate = normalizeTopicSignal(normalizedSignature?.eventDate);
+
+          for (const identity of buildDailyReportPlanEventIdentities(candidate)) {
+            const owners = seenEventIdentityOwners.get(identity) ?? [];
+            const isClusterIdentity = identity.startsWith("cluster:");
+            for (const existingOwner of owners) {
+              if (existingOwner.topicId === topicId) continue;
+              if (!isClusterIdentity) {
+                const hasDistinctAction = Boolean(
+                  existingOwner.eventAction &&
+                    candidateAction &&
+                    existingOwner.eventAction !== candidateAction,
+                );
+                const hasDistinctDate = Boolean(
+                  existingOwner.eventDate &&
+                    candidateDate &&
+                    existingOwner.eventDate !== candidateDate,
+                );
+                if (hasDistinctAction || hasDistinctDate) {
+                  continue;
+                }
+              }
+              const pairKey = `${existingOwner.topicId}:${topicId}:${existingOwner.candidateId}:${candidateId}`;
+              if (!reportedEventConflictPairs.has(pairKey)) {
+                reportedEventConflictPairs.add(pairKey);
+                violations.push({
+                  code: "duplicate_event_across_topics",
+                  stage: "plan",
+                  blockKey,
+                  topicId,
+                  candidateIds: [existingOwner.candidateId, candidateId],
+                  message: `主题 ${topicId}（栏目 ${blockKey}，候选 ${candidateId}）与主题 ${existingOwner.topicId}（栏目 ${existingOwner.blockKey}，候选 ${existingOwner.candidateId}）指向同一事件（${identity}）；请将同一事件合并到单一主题，或仅保留一个栏目。`,
+                });
+              }
+            }
+            owners.push({
+              topicId,
+              blockKey,
+              candidateId,
+              eventAction: candidateAction,
+              eventDate: candidateDate,
+            });
+            seenEventIdentityOwners.set(identity, owners);
+          }
+        }
       }
       const topicCandidates = candidateIds
         .map((candidateId) => candidateById.get(candidateId))

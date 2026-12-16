@@ -476,4 +476,33 @@ describe("daily report template config", () => {
     };
     expect(upgradeDefaultDailyReportTemplate(previousV3)).toEqual(DEFAULT_DAILY_REPORT_TEMPLATE);
   });
+
+  it("accepts optional minRelevanceScore (0-100 integer or null) and rejects invalid values", () => {
+    const withThreshold = parseDailyReportTemplateJson(JSON.stringify({
+      ...DEFAULT_DAILY_REPORT_TEMPLATE,
+      minRelevanceScore: 60,
+    }))!;
+    expect(withThreshold.minRelevanceScore).toBe(60);
+
+    const withZero = parseDailyReportTemplateJson(JSON.stringify({
+      ...DEFAULT_DAILY_REPORT_TEMPLATE,
+      minRelevanceScore: 0,
+    }))!;
+    expect(withZero.minRelevanceScore).toBe(0);
+
+    const withNull = parseDailyReportTemplateJson(JSON.stringify({
+      ...DEFAULT_DAILY_REPORT_TEMPLATE,
+      minRelevanceScore: null,
+    }))!;
+    expect(withNull.minRelevanceScore).toBeNull();
+
+    for (const invalidValue of [-1, 101, 55.5, "60", true]) {
+      expect(() =>
+        parseDailyReportTemplateJson(JSON.stringify({
+          ...DEFAULT_DAILY_REPORT_TEMPLATE,
+          minRelevanceScore: invalidValue,
+        })),
+      ).toThrow("minRelevanceScore");
+    }
+  });
 });

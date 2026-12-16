@@ -523,4 +523,98 @@ describe("event briefing service", () => {
     expect(briefing.entries.map((entry) => `${entry.type}:${entry.id}`)).toEqual(["cluster:cluster-aggregation"]);
     expect(briefing.entries[0]?.items.map((item) => item.id)).not.toContain("split-child-single");
   });
+
+  it("propagates source weight and isPrimary from DB into event briefing rankScore", async () => {
+    const primaryHighSource = await prisma.source.create({
+      data: {
+        id: "source-primary-high",
+        name: "Primary High Source",
+        rssUrl: "https://primary-high.example.com/feed.xml",
+        siteUrl: "https://primary-high.example.com",
+        weight: 200,
+        isPrimary: true,
+      },
+    });
+    const neutralSource = await prisma.source.create({
+      data: {
+        id: "source-neutral",
+        name: "Neutral Source",
+        rssUrl: "https://neutral.example.com/feed.xml",
+        siteUrl: "https://neutral.example.com",
+        weight: 100,
+        isPrimary: false,
+      },
+    });
+    const lowWeightSource = await prisma.source.create({
+      data: {
+        id: "source-low-weight",
+        name: "Low Weight Source",
+        rssUrl: "https://low-weight.example.com/feed.xml",
+        siteUrl: "https://low-weight.example.com",
+        weight: 10,
+        isPrimary: false,
+      },
+    });
+
+    const timestamp = new Date("2026-06-30T08:00:00.000Z");
+    await prisma.item.createMany({
+      data: [
+        {
+          id: "item-primary-high",
+          sourceId: primaryHighSource.id,
+          originalUrl: "https://primary-high.example.com/post",
+          canonicalUrl: "https://primary-high.example.com/post",
+          urlHash: "hash-primary-high",
+          originalTitle: "Primary High Event",
+          publishedAt: timestamp,
+          createdAt: timestamp,
+          summaryText: "Primary high summary.",
+          qualityScore: 70,
+          status: "processed",
+          moderationStatus: "allowed",
+        },
+        {
+          id: "item-neutral",
+          sourceId: neutralSource.id,
+          originalUrl: "https://neutral.example.com/post",
+          canonicalUrl: "https://neutral.example.com/post",
+          urlHash: "hash-neutral",
+          originalTitle: "Neutral Event",
+          publishedAt: timestamp,
+          createdAt: timestamp,
+          summaryText: "Neutral summary.",
+          qualityScore: 70,
+          status: "processed",
+          moderationStatus: "allowed",
+        },
+        {
+          id: "item-low-weight",
+          sourceId: lowWeightSource.id,
+          originalUrl: "https://low-weight.example.com/post",
+          canonicalUrl: "https://low-weight.example.com/post",
+          urlHash: "hash-low-weight",
+          originalTitle: "Low Weight Event",
+          publishedAt: timestamp,
+          createdAt: timestamp,
+          summaryText: "Low weight summary.",
+          qualityScore: 70,
+          status: "processed",
+          moderationStatus: "allowed",
+        },
+      ],
+    });
+
+    invalidateEventBriefingCache();
+    const briefing = await getEventBriefing({ date: "2026-06-30" });
+    const scoreById = new Map(briefing.entries.map((entry) => [entry.id, entry.rankScore]));
+
+    const neutralScore = scoreById.get("item-neutral")!;
+    expect(scoreById.get("item-primary-high")! - neutralScore).toBe(12);
+    expect(scoreById.get("item-low-weight")! - neutralScore).toBe(-7);
+    expect(briefing.entries.map((entry) => entry.id)).toEqual([
+      "item-primary-high",
+      "item-neutral",
+      "item-low-weight",
+    ]);
+  });
 });

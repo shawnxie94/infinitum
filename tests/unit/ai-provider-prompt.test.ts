@@ -426,4 +426,28 @@ describe("默认提示词的存量升级覆盖", () => {
       expect(variant).not.toBe(DEFAULT_ITEM_UNDERSTANDING_PROMPT);
     }
   });
+
+  it("understandItem 注入通用归因护栏并透传 author 与 originalUrl 到模型输入 JSON", async () => {
+    const create = mockModelResponse(buildUnderstandingContent());
+    const provider = createAiProvider(
+      modelApiConfig,
+      undefined,
+      { chat: { completions: { create } } },
+    );
+
+    await provider.understandItem("正文内容", {
+      title: "原始标题",
+      sourceName: "聚合渠道名",
+      author: "原作者姓名",
+      originalUrl: "https://origin.example/posts/1",
+      publishedAt: "2026-10-04",
+      translateTitle: false,
+    });
+
+    const systemPrompt = create.mock.calls[0]?.[0]?.messages?.[0]?.content as string;
+    const userPrompt = create.mock.calls[0]?.[0]?.messages?.[1]?.content as string;
+    expect(systemPrompt).toContain("sourceName 仅代表抓取来源或策展渠道名称");
+    expect(userPrompt).toContain('"author":"原作者姓名"');
+    expect(userPrompt).toContain('"originalUrl":"https://origin.example/posts/1"');
+  });
 });

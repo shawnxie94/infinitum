@@ -211,4 +211,70 @@ describe("event briefing helpers", () => {
     );
   });
 
+  it("keeps default source weight=100 and isPrimary=false backward compatible and applies bounded bonuses", () => {
+    const range = getEventBriefingDateRange("2026-06-30");
+    const legacy = buildCandidate({ qualityScore: 70 });
+    const neutral = buildCandidate({
+      qualityScore: 70,
+      maxSourceWeight: 100,
+      hasPrimarySource: false,
+    });
+    const legacyScore = calculateEventBriefingBaseRankScore(legacy, range);
+
+    // 默认 weight=100, isPrimary=false 与原分值完全一致
+    expect(calculateEventBriefingBaseRankScore(neutral, range)).toBe(legacyScore);
+
+    // weight=200 => +8, weight=10 => -7
+    const highWeight = buildCandidate({ qualityScore: 70, maxSourceWeight: 200, hasPrimarySource: false });
+    const lowWeight = buildCandidate({ qualityScore: 70, maxSourceWeight: 10, hasPrimarySource: false });
+    expect(calculateEventBriefingBaseRankScore(highWeight, range) - legacyScore).toBe(8);
+    expect(calculateEventBriefingBaseRankScore(lowWeight, range) - legacyScore).toBe(-7);
+
+    // 极端越界权重被夹紧在 [-8, +8]
+    const extremeHigh = buildCandidate({ qualityScore: 70, maxSourceWeight: 500, hasPrimarySource: false });
+    const extremeLow = buildCandidate({ qualityScore: 70, maxSourceWeight: 0, hasPrimarySource: false });
+    expect(calculateEventBriefingBaseRankScore(extremeHigh, range) - legacyScore).toBe(8);
+    expect(calculateEventBriefingBaseRankScore(extremeLow, range) - legacyScore).toBe(-8);
+
+    // 一手源独立加 +4，可与权重加分叠加（+8 + 4 = +12）
+    const primaryOnly = buildCandidate({ qualityScore: 70, maxSourceWeight: 100, hasPrimarySource: true });
+    const primaryAndHighWeight = buildCandidate({ qualityScore: 70, maxSourceWeight: 200, hasPrimarySource: true });
+    expect(calculateEventBriefingBaseRankScore(primaryOnly, range) - legacyScore).toBe(4);
+    expect(calculateEventBriefingBaseRankScore(primaryAndHighWeight, range) - legacyScore).toBe(12);
+
+    // 最终 rankScore 始终夹紧在 [0, 100]
+    const ceilingCandidate = buildCandidate({
+      qualityScore: 100,
+      sourceCount: 10,
+      itemCount: 20,
+      newSourceCountOnDate: 5,
+      newItemCountOnDate: 5,
+      maxSourceWeight: 200,
+      hasPrimarySource: true,
+    });
+    const floorCandidate = buildCandidate({
+      qualityScore: 0,
+      sourceCount: 1,
+      itemCount: 1,
+      newSourceCountOnDate: 0,
+      newItemCountOnDate: 0,
+      isFollowUp: true,
+      maxSourceWeight: 10,
+      hasPrimarySource: false,
+      items: [],
+    });
+    expect(calculateEventBriefingBaseRankScore(ceilingCandidate, range)).toBe(100);
+    expect(calculateEventBriefingBaseRankScore(floorCandidate, range)).toBe(0);
+
+    // 未显式传入 maxSourceWeight/hasPrimarySource 时自动从 sources 推导
+    const derivedFromSources = buildCandidate({
+      qualityScore: 70,
+      sources: [
+        { id: "s1", name: "Source A", groupId: null, weight: 80, isPrimary: false },
+        { id: "s2", name: "Source B", groupId: null, weight: 150, isPrimary: true },
+      ],
+    });
+    expect(calculateEventBriefingBaseRankScore(derivedFromSources, range) - legacyScore).toBe(8);
+  });
+
 });

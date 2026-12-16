@@ -526,4 +526,141 @@ describe("daily report planning contracts", () => {
 
     expect(draft.blocks[0]).toMatchObject({ items: [{ body: "" }] });
   });
+
+  it("enforces minRelevanceScore hard threshold in validateDailyReportAssessments", () => {
+    const batch = [candidate(1), candidate(2), candidate(3)];
+    const raw = [
+      { candidateId: 1, relevanceScore: 59, isWorthReading: true, suggestedBlockKey: "hot-topics", historyDecision: "new", matchedRecentTopicTitle: null },
+      { candidateId: 2, relevanceScore: 60, isWorthReading: true, suggestedBlockKey: "hot-topics", historyDecision: "new", matchedRecentTopicTitle: null },
+      { candidateId: 3, relevanceScore: 85, isWorthReading: false, suggestedBlockKey: null, historyDecision: "new", matchedRecentTopicTitle: null },
+    ];
+
+    const gated = validateDailyReportAssessments(batch, raw, { minRelevanceScore: 60 });
+    expect(gated[0]?.isWorthReading).toBe(false);
+    expect(gated[1]?.isWorthReading).toBe(true);
+    expect(gated[2]?.isWorthReading).toBe(false);
+
+    const ungated = validateDailyReportAssessments(batch, raw, { minRelevanceScore: null });
+    expect(ungated[0]?.isWorthReading).toBe(true);
+    expect(ungated[1]?.isWorthReading).toBe(true);
+  });
+
+  it("rejects cross-topic duplicate events sharing clusterId or normalized (eventSubject, eventObject)", () => {
+    const multiSectionTemplate = normalizeDailyReportTemplateConfig({
+      schemaVersion: 3,
+      headlineInstruction: "生成标题",
+      selectionRules: ["按栏目语义分配。"],
+      recentTopicRules: [],
+      globalRules: [],
+      blocks: [
+        { type: "text", title: "摘要", bodyInstruction: "写摘要" },
+        {
+          type: "section",
+          key: "section-a",
+          title: "栏目 A",
+          description: "栏目 A 描述",
+          required: true,
+          minItems: 1,
+          maxItems: 5,
+          item: { bodyInstruction: "写正文", notes: [] },
+        },
+        {
+          type: "section",
+          key: "section-b",
+          title: "栏目 B",
+          description: "栏目 B 描述",
+          required: false,
+          minItems: 0,
+          maxItems: 5,
+          item: { bodyInstruction: "写正文", notes: [] },
+        },
+      ],
+    });
+
+    const c1 = candidate(1, { clusterId: "cluster-shared", eventSubject: "主体甲", eventObject: "产品 X" });
+    const c2 = candidate(2, { clusterId: "cluster-shared", eventSubject: "主体甲", eventObject: "产品 X" });
+    const c3 = candidate(3, { clusterId: null, eventSubject: "Acme Corp", eventObject: "Widget 2.0" });
+    const c4 = candidate(4, { clusterId: "cluster-other", eventSubject: "  acme corp ", eventObject: "widget 2.0" });
+    const c5 = candidate(5, { clusterId: "cluster-distinct", eventSubject: "主体乙", eventObject: "产品 Y" });
+    const allCandidates = [c1, c2, c3, c4, c5];
+    const allAssessments = allCandidates.map((item) => ({
+      candidateId: item.id,
+      relevanceScore: 85,
+      isWorthReading: true,
+      suggestedBlockKey: "section-a",
+      historyDecision: "new" as const,
+      matchedRecentTopicTitle: null,
+    }));
+
+    // Negative 1: same clusterId split across two sections
+    const sameClusterSplitPlan = materializeDailyReportPlan({
+      schemaVersion: 2,
+      sections: [
+        { blockKey: "section-a", topics: [{ candidateIds: [1] }] },
+        { blockKey: "section-b", topics: [{ candidateIds: [2] }] },
+      ],
+    });
+    const clusterViolations = validateDailyReportPlan(sameClusterSplitPlan, allCandidates, allAssessments, multiSectionTemplate);
+    expect(clusterViolations).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: "duplicate_event_across_topics",
+          stage: "plan",
+          blockKey: "section-b",
+          candidateIds: [1, 2],
+        }),
+      ]),
+    );
+
+    // Negative 2: normalized (eventSubject, eventObject) conflict across sections
+    const sameEventSplitPlan = materializeDailyReportPlan({
+      schemaVersion: 2,
+      sections: [
+        { blockKey: "section-a", topics: [{ candidateIds: [3] }] },
+        { blockKey: "section-b", topics: [{ candidateIds: [4] }] },
+      ],
+    });
+    const eventViolations = validateDailyReportPlan(sameEventSplitPlan, allCandidates, allAssessments, multiSectionTemplate);
+    expect(eventViolations).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: "duplicate_event_across_topics",
+          stage: "plan",
+          blockKey: "section-b",
+          candidateIds: [3, 4],
+        }),
+      ]),
+    );
+
+    // Positive: merged into one topic + distinct event in another section passes cleanly
+    const mergedValidPlan = materializeDailyReportPlan({
+      schemaVersion: 2,
+      sections: [
+        { blockKey: "section-a", topics: [{ candidateIds: [1, 2] }, { candidateIds: [3, 4] }] },
+        { blockKey: "section-b", topics: [{ candidateIds: [5] }] },
+      ],
+    });
+    expect(validateDailyReportPlan(mergedValidPlan, allCandidates, allAssessments, multiSectionTemplate)).toEqual([]);
+
+    // Positive: same (eventSubject, eventObject) with distinct eventAction or eventDate is allowed across topics
+    const c6 = candidate(6, { clusterId: null, eventSubject: "Acme Corp", eventAction: "发布", eventObject: "Widget 2.0", eventDate: "2026-08-14" });
+    const c7 = candidate(7, { clusterId: null, eventSubject: "Acme Corp", eventAction: "更新", eventObject: "Widget 2.0", eventDate: "2026-08-14" });
+    const c8 = candidate(8, { clusterId: null, eventSubject: "Acme Corp", eventAction: "发布", eventObject: "Widget 2.0", eventDate: "2026-08-16" });
+    const distinctActionDatePlan = materializeDailyReportPlan({
+      schemaVersion: 2,
+      sections: [
+        { blockKey: "section-a", topics: [{ candidateIds: [6] }, { candidateIds: [7] }] },
+        { blockKey: "section-b", topics: [{ candidateIds: [8] }] },
+      ],
+    });
+    const distinctActionDateAssessments = [c6, c7, c8].map((item) => ({
+      candidateId: item.id,
+      relevanceScore: 85,
+      isWorthReading: true,
+      suggestedBlockKey: "section-a",
+      historyDecision: "new" as const,
+      matchedRecentTopicTitle: null,
+    }));
+    expect(validateDailyReportPlan(distinctActionDatePlan, [c6, c7, c8], distinctActionDateAssessments, multiSectionTemplate)).toEqual([]);
+  });
 });

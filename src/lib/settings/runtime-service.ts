@@ -243,6 +243,8 @@ export async function getAdminSettings(): Promise<AdminSettingsSnapshot> {
       aiParsingEnabled: source.aiParsingEnabled,
       aggregationEnabled: source.aggregationEnabled,
       aggregationDetectionEnabled: source.aggregationDetectionEnabled,
+      weight: source.weight,
+      isPrimary: source.isPrimary,
       groupId: source.groupId,
       groupName: source.group?.name ?? null,
       lastItemCreatedAt: latestItemCreatedAtBySourceId.get(source.id)?.toISOString() ?? null,

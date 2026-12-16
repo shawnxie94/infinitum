@@ -79,6 +79,7 @@ export type DailyReportCandidate = {
   title: string;
   itemTitle: string;
   sourceName: string;
+  author?: string | null;
   url: string;
   summary: string;
   qualityScore: number;
@@ -283,6 +284,7 @@ export type DailyReportDraft = DailyReportContent & {
 export type DailyReportCandidateEvidenceItem = {
   title: string;
   sourceName: string;
+  author?: string | null;
   summary: string;
   url: string;
   publishedAt: string;
@@ -431,6 +433,14 @@ export type DailyReportAssessDuplicateSnapshotEntry = DailyReportCandidateSnapsh
   excludedReason: string;
 };
 
+export type DailyReportChannelCoverageEntry = {
+  channelId: string;
+  channelName: string;
+  configuredMinQuota: number | null;
+  sampledCount: number;
+  selectedCount: number;
+};
+
 export type DailyReportCandidateCoverageDTO = {
   candidateCount: number;
   selectedCount: number;
@@ -440,6 +450,7 @@ export type DailyReportCandidateCoverageDTO = {
   selectedSameDayCount: number;
   lowRankSelectedCount: number;
   warnings: string[];
+  sampledByChannel?: DailyReportChannelCoverageEntry[];
 };
 
 export type DailyReportCandidateReviewDTO = {

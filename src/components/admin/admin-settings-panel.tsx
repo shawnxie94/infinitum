@@ -94,6 +94,8 @@ export function AdminSettingsPanel({
     aiParsingEnabled: true,
     aggregationEnabled: true,
     aggregationDetectionEnabled: false,
+    weight: "100",
+    isPrimary: false,
     groupId: "",
   });
   const [taskScheduleEnabled, setTaskScheduleEnabled] = useState(
@@ -438,6 +440,8 @@ export function AdminSettingsPanel({
       aiParsingEnabled: true,
       aggregationEnabled: true,
       aggregationDetectionEnabled: false,
+      weight: "100",
+      isPrimary: false,
       groupId: "",
     });
   };
@@ -480,6 +484,8 @@ export function AdminSettingsPanel({
             aiParsingEnabled: source.aiParsingEnabled,
             aggregationEnabled: source.aggregationEnabled,
             aggregationDetectionEnabled: source.aggregationDetectionEnabled ?? false,
+            weight: source.weight ?? 100,
+            isPrimary: source.isPrimary ?? false,
             groupId: nextGroupId,
           },
         );
@@ -515,6 +521,8 @@ export function AdminSettingsPanel({
       aiParsingEnabled: source.aiParsingEnabled ?? true,
       aggregationEnabled: source.aggregationEnabled ?? true,
       aggregationDetectionEnabled: source.aggregationDetectionEnabled ?? false,
+      weight: String(source.weight ?? 100),
+      isPrimary: source.isPrimary ?? false,
       groupId: source.groupId ?? "",
     });
   };
@@ -592,7 +600,7 @@ export function AdminSettingsPanel({
     }
 
     const sourceOutline = (source: AdminSource, indent = "    ") =>
-      `${indent}<outline text="${escapeXml(source.name)}" title="${escapeXml(source.name)}" type="rss" xmlUrl="${escapeXml(source.rssUrl)}" htmlUrl="${escapeXml(source.siteUrl)}" infinitum:enabled="${source.enabled ? "true" : "false"}" infinitum:aiParsingEnabled="${source.aiParsingEnabled !== false ? "true" : "false"}" infinitum:aggregationEnabled="${source.aggregationEnabled !== false ? "true" : "false"}" infinitum:aggregationDetectionEnabled="${source.aggregationDetectionEnabled === true ? "true" : "false"}" />`;
+      `${indent}<outline text="${escapeXml(source.name)}" title="${escapeXml(source.name)}" type="rss" xmlUrl="${escapeXml(source.rssUrl)}" htmlUrl="${escapeXml(source.siteUrl)}" infinitum:enabled="${source.enabled ? "true" : "false"}" infinitum:aiParsingEnabled="${source.aiParsingEnabled !== false ? "true" : "false"}" infinitum:aggregationEnabled="${source.aggregationEnabled !== false ? "true" : "false"}" infinitum:aggregationDetectionEnabled="${source.aggregationDetectionEnabled === true ? "true" : "false"}" infinitum:weight="${source.weight ?? 100}" infinitum:isPrimary="${source.isPrimary === true ? "true" : "false"}" />`;
     const outlines = [
       ...orderedGroups.flatMap((group) => {
         const sources = groupedSources.get(group.id) ?? [];
@@ -810,8 +818,23 @@ export function AdminSettingsPanel({
   };
 
   const handleSaveSource = () => {
+    const trimmedWeight = sourceForm.weight.trim();
+    const parsedWeight = trimmedWeight === "" ? 100 : Number(trimmedWeight);
+    if (!Number.isInteger(parsedWeight) || parsedWeight < 10 || parsedWeight > 200) {
+      showToast("信源权重需为 10-200 的整数。", "error");
+      return;
+    }
+
     const payload = {
-      ...sourceForm,
+      name: sourceForm.name,
+      rssUrl: sourceForm.rssUrl,
+      siteUrl: sourceForm.siteUrl,
+      enabled: sourceForm.enabled,
+      aiParsingEnabled: sourceForm.aiParsingEnabled,
+      aggregationEnabled: sourceForm.aggregationEnabled,
+      aggregationDetectionEnabled: sourceForm.aggregationDetectionEnabled,
+      weight: parsedWeight,
+      isPrimary: sourceForm.isPrimary,
       groupId: sourceForm.groupId || null,
     };
     const refreshCurrentSourceList = () => {
@@ -2094,8 +2117,13 @@ export function AdminSettingsPanel({
                         className="transition-colors hover:bg-[var(--bg-muted)]"
                       >
                         <td className="px-4 py-3">
-                          <div className="font-medium text-[var(--foreground)]">
-                            {source.name}
+                          <div className="flex flex-wrap items-center gap-1.5 font-medium text-[var(--foreground)]">
+                            <span>{source.name}</span>
+                            {source.isPrimary ? (
+                              <span className="rounded-sm bg-[var(--accent-soft)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--accent)]">
+                                一手源
+                              </span>
+                            ) : null}
                           </div>
                         </td>
                         <td className="px-4 py-3 text-[var(--text-2)]">
@@ -2107,6 +2135,8 @@ export function AdminSettingsPanel({
                             {source.aiParsingEnabled !== false ? "AI解析" : "仅RSS"}
                             {" · "}
                             {source.aggregationEnabled !== false ? "参与聚合" : "不聚合"}
+                            {" · "}
+                            {`权重 ${source.weight ?? 100}`}
                           </div>
                         </td>
                         <td className="px-4 py-3 text-xs text-[var(--text-3)]">
@@ -2267,9 +2297,24 @@ export function AdminSettingsPanel({
                     })),
                   ]}
                 />
+                <FormField label="权重 (10-200)" htmlFor="source-form-weight">
+                  <TextInput
+                    id="source-form-weight"
+                    aria-label="权重"
+                    className="h-10"
+                    type="number"
+                    min={10}
+                    max={200}
+                    placeholder="100"
+                    value={sourceForm.weight}
+                    onChange={(event) =>
+                      setSourceForm((current) => ({ ...current, weight: event.target.value }))
+                    }
+                  />
+                </FormField>
               </div>
 
-              <div className="flex items-center gap-4">
+              <div className="flex flex-wrap items-center gap-4">
                 <label className="flex flex-wrap items-center gap-2">
                   <input
                     checked={sourceForm.enabled}
@@ -2325,6 +2370,20 @@ export function AdminSettingsPanel({
                     }
                   />
                   <span className="text-sm text-[var(--text-2)]">聚合自动拆分</span>
+                </label>
+                <label className="flex flex-wrap items-center gap-2">
+                  <input
+                    checked={sourceForm.isPrimary}
+                    className={checkboxInputClassName}
+                    type="checkbox"
+                    onChange={(event) =>
+                      setSourceForm((current) => ({
+                        ...current,
+                        isPrimary: event.target.checked,
+                      }))
+                    }
+                  />
+                  <span className="text-sm text-[var(--text-2)]">一手源</span>
                 </label>
               </div>
             </ModalShell>

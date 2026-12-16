@@ -729,6 +729,9 @@ function applyAdditiveSchemaUpgrades() {
   addColumnIfMissing("cluster_merge_clean_pair_candidates", "vectorSimilarity", "REAL");
   // 可配置事件类型：模型原始 eventType 输出留存（未命中启用注册表映射为 other 时）。
   addColumnIfMissing("items", "eventTypeRaw", "TEXT");
+  // 通用信源权重与一手源标记
+  addColumnIfMissing("sources", "weight", "INTEGER NOT NULL DEFAULT 100");
+  addColumnIfMissing("sources", "isPrimary", "BOOLEAN NOT NULL DEFAULT false");
   runSqlite([dbPath], {
     input: 'CREATE INDEX IF NOT EXISTS "daily_reports_currentRevisionId_idx" ON "daily_reports"("currentRevisionId");\n',
   });

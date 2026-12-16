@@ -527,8 +527,9 @@ export async function generateDailyReportInternal(input: {
     for (const [batchIndex, batch] of batches.entries()) {
       const checkpointBatch = canResume ? checkpoint?.assessmentBatches?.find((entry) => entry.index === batchIndex && entry.status === "succeeded") : null;
       currentBatchIndex = batchIndex;
+      const assessValidationOptions = { minRelevanceScore: template.minRelevanceScore ?? null };
       const batchAssessments = checkpointBatch?.assessments
-        ? validateDailyReportAssessments(batch, checkpointBatch.assessments)
+        ? validateDailyReportAssessments(batch, checkpointBatch.assessments, assessValidationOptions)
         : validateDailyReportAssessments(
             batch,
             (await runDailyReportStageLoop({
@@ -544,7 +545,7 @@ export async function generateDailyReportInternal(input: {
               }),
               validate: (value) => {
                 try {
-                  validateDailyReportAssessments(batch, value);
+                  validateDailyReportAssessments(batch, value, assessValidationOptions);
                   return [];
                 } catch (error) {
                   return [{
@@ -559,6 +560,7 @@ export async function generateDailyReportInternal(input: {
                 await persistStageLoopContext(context);
               },
             })).value,
+            assessValidationOptions,
           );
       currentStageContext = null;
       assessments.push(...batchAssessments);

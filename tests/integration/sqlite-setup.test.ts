@@ -68,6 +68,7 @@ describe("sqlite setup", () => {
     expect(runSqlite(dbPath, `SELECT COUNT(*) FROM "sqlite_master" WHERE type = 'table' AND name IN ('briefing_preference_configs', 'briefing_preference_suggestions', 'curator_behavior_events', 'curator_behavior_dimensions')`)).toBe("0");
     expect(runSqlite(dbPath, `SELECT COUNT(*) FROM pragma_table_info('model_api_configs') WHERE "name" IN ('type', 'dimensions', 'batchSize', 'timeoutMs')`)).toBe("4");
     expect(runSqlite(dbPath, `SELECT COUNT(*) FROM pragma_table_info('cluster_merge_clean_pair_candidates') WHERE "name" IN ('recallSource', 'bm25Score', 'vectorSimilarity')`)).toBe("3");
+    expect(runSqlite(dbPath, `SELECT COUNT(*) FROM pragma_table_info('sources') WHERE "name" IN ('weight', 'isPrimary')`)).toBe("2");
   }, 30_000);
 
   it("migrates legacy ISO and Prisma epoch-millisecond dates once, preserving legacy values", () => {
@@ -1026,6 +1027,48 @@ describe("sqlite setup", () => {
       encoding: "utf8",
     });
     expect(runSqlite(dbPath, `SELECT COUNT(*) FROM "items" WHERE "id" = 'item-ai-audit-upgrade'`)).toBe("1");
+  }, 30_000);
+
+  it("adds sources.weight and sources.isPrimary columns idempotently on legacy volumes", () => {
+    const tempDir = mkdtempSync(path.join(os.tmpdir(), "infinitum-sqlite-source-weight-upgrade-"));
+    const dbPath = path.join(tempDir, "source-weight-upgrade.db");
+
+    tempDirs.push(tempDir);
+    execFileSync("node", ["scripts/setup-sqlite.mjs", dbPath], {
+      cwd: process.cwd(),
+      encoding: "utf8",
+    });
+
+    // 模拟升级前旧卷：sources 表不含 weight 与 isPrimary 列，且已有存量信源记录。
+    runSqlite(
+      dbPath,
+      `
+      ALTER TABLE "sources" DROP COLUMN "weight";
+      ALTER TABLE "sources" DROP COLUMN "isPrimary";
+      INSERT INTO "sources" (
+        "id", "name", "rssUrl", "siteUrl", "enabled", "createdAt", "updatedAt"
+      ) VALUES (
+        'source-weight-legacy', 'Legacy Source', 'https://legacy-weight.example.com/feed.xml',
+        'https://legacy-weight.example.com', 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+      );
+      `,
+    );
+
+    // 第一次升级：补齐列并赋予中性默认值（weight=100, isPrimary=0）。
+    execFileSync("node", ["scripts/setup-sqlite.mjs", dbPath], {
+      cwd: process.cwd(),
+      encoding: "utf8",
+    });
+    expect(runSqlite(dbPath, `SELECT COUNT(*) FROM pragma_table_info('sources') WHERE "name" IN ('weight', 'isPrimary')`)).toBe("2");
+    expect(runSqlite(dbPath, `SELECT "weight" || '|' || "isPrimary" FROM "sources" WHERE "id" = 'source-weight-legacy'`)).toBe("100|0");
+
+    // 管理员修改权重与一手源标记后再次升级：幂等且保留自定义值。
+    runSqlite(dbPath, `UPDATE "sources" SET "weight" = 180, "isPrimary" = 1 WHERE "id" = 'source-weight-legacy';`);
+    execFileSync("node", ["scripts/setup-sqlite.mjs", dbPath], {
+      cwd: process.cwd(),
+      encoding: "utf8",
+    });
+    expect(runSqlite(dbPath, `SELECT "weight" || '|' || "isPrimary" FROM "sources" WHERE "id" = 'source-weight-legacy'`)).toBe("180|1");
   }, 30_000);
 
 });

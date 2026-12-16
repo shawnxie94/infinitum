@@ -47,10 +47,27 @@ import type {
 import { normalizeKeyword, normalizeText, normalizeUrl } from "@/lib/utils/text";
 
 export const DEFAULT_MODEL_CONFIG_NAME = "默认模型配置";
+export const DEFAULT_SOURCE_WEIGHT = 100;
+export const MIN_SOURCE_WEIGHT = 10;
+export const MAX_SOURCE_WEIGHT = 200;
 const LEGACY_DAILY_REPORT_PROMPT_MARKER = '"openingSummary":"...","sections":{"今日大事"';
+
+export function normalizeSourceWeight(value: number | null | undefined): number {
+  if (value === undefined || value === null) {
+    return DEFAULT_SOURCE_WEIGHT;
+  }
+
+  if (!Number.isInteger(value) || value < MIN_SOURCE_WEIGHT || value > MAX_SOURCE_WEIGHT) {
+    throw new Error(`信源权重必须是 ${MIN_SOURCE_WEIGHT} 到 ${MAX_SOURCE_WEIGHT} 之间的整数。`);
+  }
+
+  return value;
+}
 
 export type SourceInput = SourceConfig & {
   groupId?: string | null;
+  weight?: number;
+  isPrimary?: boolean;
 };
 
 export type SourceMetadataOptions = {
@@ -81,7 +98,27 @@ type ParsedOpmlSource = {
   aiParsingEnabled: boolean | null;
   aggregationEnabled: boolean | null;
   aggregationDetectionEnabled: boolean | null;
+  weight: number | null;
+  isPrimary: boolean | null;
 };
+
+function parseOptionalSourceWeight(value: string | null): number | null {
+  if (value === null) {
+    return null;
+  }
+
+  const trimmed = value.trim();
+  if (!/^-?\d+$/.test(trimmed)) {
+    return null;
+  }
+
+  const parsed = Number.parseInt(trimmed, 10);
+  if (!Number.isInteger(parsed) || parsed < MIN_SOURCE_WEIGHT || parsed > MAX_SOURCE_WEIGHT) {
+    return null;
+  }
+
+  return parsed;
+}
 
 function parseOptionalBoolean(value: string | null): boolean | null {
   if (value === null) {
@@ -197,6 +234,12 @@ export function parseOpmlSources(opmlText: string): ParsedOpmlSource[] {
           ),
           aggregationDetectionEnabled: parseOptionalBoolean(
             node.getAttribute("infinitum:aggregationDetectionEnabled") ?? node.getAttribute("aggregationDetectionEnabled"),
+          ),
+          weight: parseOptionalSourceWeight(
+            node.getAttribute("infinitum:weight") ?? node.getAttribute("weight"),
+          ),
+          isPrimary: parseOptionalBoolean(
+            node.getAttribute("infinitum:isPrimary") ?? node.getAttribute("isPrimary"),
           ),
         });
         continue;

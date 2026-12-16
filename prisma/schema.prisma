@@ -155,6 +155,8 @@ model Source {
   aiParsingEnabled            Boolean      @default(true)
   aggregationEnabled          Boolean      @default(true)
   aggregationDetectionEnabled Boolean      @default(false)
+  weight                      Int          @default(100)
+  isPrimary                   Boolean      @default(false)
   feedEtag                    String?
   feedLastModified            String?
   feedContentHash             String?

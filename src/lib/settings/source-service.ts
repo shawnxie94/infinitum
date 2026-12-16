@@ -8,8 +8,10 @@ import { generateUniqueGroupColor } from "@/lib/groups/badge";
 import { createRssParser } from "@/lib/ingestion/parser";
 import {
   buildSiteUrlFromRssUrl,
+  DEFAULT_SOURCE_WEIGHT,
   getFallbackSourceName,
   type ImportSourcesFromOpmlOptions,
+  normalizeSourceWeight,
   parseOpmlSources,
   type SourceInput,
   type SourceMetadataOptions,
@@ -124,6 +126,8 @@ export async function importSourcesFromOpml(
           aiParsingEnabled: source.aiParsingEnabled ?? true,
           aggregationEnabled: source.aggregationEnabled ?? true,
           aggregationDetectionEnabled: source.aggregationDetectionEnabled ?? false,
+          ...(source.weight !== null ? { weight: source.weight } : {}),
+          ...(source.isPrimary !== null ? { isPrimary: source.isPrimary } : {}),
         },
         create: {
           name,
@@ -134,6 +138,8 @@ export async function importSourcesFromOpml(
           aiParsingEnabled: source.aiParsingEnabled ?? true,
           aggregationEnabled: source.aggregationEnabled ?? true,
           aggregationDetectionEnabled: source.aggregationDetectionEnabled ?? false,
+          weight: source.weight ?? DEFAULT_SOURCE_WEIGHT,
+          isPrimary: source.isPrimary ?? false,
         },
       });
 
@@ -273,6 +279,8 @@ export async function createSource(input: SourceInput) {
     throw new Error("该 RSS 地址已存在。");
   }
 
+  const weight = normalizeSourceWeight(input.weight);
+
   const source = await prisma.source.create({
     data: {
       name: input.name,
@@ -282,6 +290,8 @@ export async function createSource(input: SourceInput) {
       aiParsingEnabled: input.aiParsingEnabled,
       aggregationEnabled: input.aggregationEnabled ?? true,
       aggregationDetectionEnabled: input.aggregationDetectionEnabled ?? false,
+      weight,
+      isPrimary: input.isPrimary ?? false,
       groupId: input.groupId ?? null,
     },
   });
@@ -299,6 +309,9 @@ export async function updateSource(id: string, input: SourceInput) {
     throw new Error("该 RSS 地址已被其他源使用。");
   }
 
+  const weightUpdate = input.weight !== undefined ? { weight: normalizeSourceWeight(input.weight) } : {};
+  const isPrimaryUpdate = input.isPrimary !== undefined ? { isPrimary: input.isPrimary } : {};
+
   const affectedClusterIds = await collectClusterIdsForSources([id]);
   const source = await prisma.source.update({
     where: { id },
@@ -310,6 +323,8 @@ export async function updateSource(id: string, input: SourceInput) {
       aiParsingEnabled: input.aiParsingEnabled,
       aggregationEnabled: input.aggregationEnabled ?? true,
       aggregationDetectionEnabled: input.aggregationDetectionEnabled ?? false,
+      ...weightUpdate,
+      ...isPrimaryUpdate,
       groupId: input.groupId ?? null,
     },
   });
@@ -343,6 +358,8 @@ export type AdminSourceListItem = {
   aiParsingEnabled: boolean;
   aggregationEnabled: boolean;
   aggregationDetectionEnabled: boolean;
+  weight: number;
+  isPrimary: boolean;
   groupId: string | null;
   groupName: string | null;
   lastItemCreatedAt: string | null;
@@ -412,6 +429,8 @@ export async function listSourcesForAdmin(params: {
       aiParsingEnabled: source.aiParsingEnabled,
       aggregationEnabled: source.aggregationEnabled,
       aggregationDetectionEnabled: source.aggregationDetectionEnabled,
+      weight: source.weight,
+      isPrimary: source.isPrimary,
       groupId: source.groupId,
       groupName: source.group?.name ?? null,
       lastItemCreatedAt: latestItemCreatedAtBySourceId.get(source.id)?.toISOString() ?? null,

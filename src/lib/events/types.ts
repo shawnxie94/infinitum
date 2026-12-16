@@ -89,6 +89,7 @@ export type EventBriefingItemDTO = {
   title: string;
   summary: string;
   sourceName: string;
+  author?: string | null;
   originalUrl: string;
   publishedAt: string;
   publishedAtKnown?: boolean;
@@ -119,6 +120,8 @@ export type EventCandidateSource = {
   id: string;
   name: string;
   groupId: string | null;
+  weight?: number;
+  isPrimary?: boolean;
 };
 
 export type EventCandidateItem = {
@@ -127,6 +130,7 @@ export type EventCandidateItem = {
   title: string;
   summary: string;
   sourceName: string;
+  author?: string | null;
   originalUrl: string;
   publishedAt: Date;
   publishedAtKnown: boolean;
@@ -154,6 +158,8 @@ export type EventBriefingCandidate = {
   eventObject: string | null;
   eventDate: string | null;
   isFollowUp: boolean;
+  maxSourceWeight?: number;
+  hasPrimarySource?: boolean;
   entities: EventCandidateEntity[];
   sources: EventCandidateSource[];
   items: EventCandidateItem[];

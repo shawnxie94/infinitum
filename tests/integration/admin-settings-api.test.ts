@@ -549,7 +549,117 @@ describe("/api/admin/settings/sources", () => {
         name: "Aggregation Source",
         aggregationEnabled: true,
         aggregationDetectionEnabled: true,
+        weight: 100,
+        isPrimary: false,
       }),
     ]);
+  });
+
+  it("validates and persists source weight (10-200) and isPrimary via POST and PATCH", async () => {
+    requireAdmin.mockResolvedValue(undefined);
+    await prisma.item.deleteMany();
+    await prisma.source.deleteMany();
+    await prisma.sourceGroup.deleteMany();
+
+    const { POST } = await import("@/app/api/admin/settings/sources/route");
+    const { PATCH } = await import("@/app/api/admin/settings/sources/[id]/route");
+
+    // 越界 weight 被拒绝（<10 / >200 / 非整数）
+    for (const invalidWeight of [9, 201, 100.5]) {
+      const invalidResponse = await POST(
+        new Request("http://localhost/api/admin/settings/sources", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            name: "Invalid Weight Source",
+            rssUrl: `https://invalid-${invalidWeight}.example.com/feed.xml`,
+            siteUrl: "https://invalid.example.com",
+            enabled: true,
+            weight: invalidWeight,
+            isPrimary: false,
+          }),
+        }),
+      );
+      expect(invalidResponse.status).toBe(400);
+    }
+
+    // 正常创建：带边界值 weight=200 与 isPrimary=true
+    const createResponse = await POST(
+      new Request("http://localhost/api/admin/settings/sources", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          name: "Primary Source",
+          rssUrl: "https://primary.example.com/feed.xml",
+          siteUrl: "https://primary.example.com",
+          enabled: true,
+          weight: 200,
+          isPrimary: true,
+        }),
+      }),
+    );
+    const createdJson = await createResponse.json();
+    expect(createResponse.status).toBe(201);
+    expect(createdJson.source.weight).toBe(200);
+    expect(createdJson.source.isPrimary).toBe(true);
+
+    const sourceId = createdJson.source.id as string;
+
+    // PATCH 省略 weight/isPrimary 时保持原值不被重置
+    const preserveResponse = await PATCH(
+      new Request(`http://localhost/api/admin/settings/sources/${sourceId}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          name: "Primary Source Renamed",
+          rssUrl: "https://primary.example.com/feed.xml",
+          siteUrl: "https://primary.example.com",
+          enabled: true,
+        }),
+      }),
+      { params: Promise.resolve({ id: sourceId }) },
+    );
+    const preservedJson = await preserveResponse.json();
+    expect(preserveResponse.status).toBe(200);
+    expect(preservedJson.source.weight).toBe(200);
+    expect(preservedJson.source.isPrimary).toBe(true);
+
+    // PATCH 更新到下边界 weight=10 与 isPrimary=false
+    const updateResponse = await PATCH(
+      new Request(`http://localhost/api/admin/settings/sources/${sourceId}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          name: "Primary Source Renamed",
+          rssUrl: "https://primary.example.com/feed.xml",
+          siteUrl: "https://primary.example.com",
+          enabled: true,
+          weight: 10,
+          isPrimary: false,
+        }),
+      }),
+      { params: Promise.resolve({ id: sourceId }) },
+    );
+    const updatedJson = await updateResponse.json();
+    expect(updateResponse.status).toBe(200);
+    expect(updatedJson.source.weight).toBe(10);
+    expect(updatedJson.source.isPrimary).toBe(false);
+
+    // PATCH 越界 weight 被拒绝
+    const invalidPatch = await PATCH(
+      new Request(`http://localhost/api/admin/settings/sources/${sourceId}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          name: "Primary Source Renamed",
+          rssUrl: "https://primary.example.com/feed.xml",
+          siteUrl: "https://primary.example.com",
+          enabled: true,
+          weight: 201,
+        }),
+      }),
+      { params: Promise.resolve({ id: sourceId }) },
+    );
+    expect(invalidPatch.status).toBe(400);
   });
 });

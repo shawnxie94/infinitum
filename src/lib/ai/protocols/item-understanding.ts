@@ -22,6 +22,9 @@ const DEFAULT_PARSED_AGGREGATION_MAX_EVENTS = 20;
 // Reject only dates more than 180 days before or after article publication.
 const MAX_EVENT_DATE_DISTANCE_MS = 180 * 24 * 60 * 60 * 1000;
 
+export const ITEM_UNDERSTANDING_ATTRIBUTION_GUARDRAIL_RULE =
+  "归因规则：输入中的 sourceName 仅代表抓取来源或策展渠道名称，不等于事件主体或原始作者；若输入包含 author 或 originalUrl，请结合正文证据区分“事件主体 / 原作者 / 报道或聚合渠道”。当 sourceName 属于社区、聚合站、转载或转述媒体时，禁止将 sourceName 误写成 eventSubject、发布方或当事方，应以正文明确提及的实体或 author 归因。";
+
 function getFallbackEnrichment(
   metadata: { title: string; translateTitle: boolean },
 ): AiEnrichment {

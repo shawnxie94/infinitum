@@ -165,6 +165,15 @@ export function matchesRecentDailyReportSoftDuplicate(
   const missingDate = !candidateEvent.eventDate || !recentEvent.eventDate;
   const titleSimilarity = calculateDailyReportTitleSimilarity(candidate.title, recentSource.title);
 
+  const hasDistinctEventDate = Boolean(
+    candidateEvent.eventDate &&
+      recentEvent.eventDate &&
+      candidateEvent.eventDate !== recentEvent.eventDate,
+  );
+  if ((candidate.newSourceCountOnDate ?? 0) >= 2 && hasDistinctEventDate) {
+    return false;
+  }
+
   if (isDailyReportFollowUpTitle(candidate.title) && (!sameDate || !sameAction)) {
     return false;
   }
@@ -183,8 +192,7 @@ function buildRecentSourceTopicGroupKey(date: string, topic: string | null | und
 
 function isCandidateEligibleForFollowUpExemption(candidate: DailyReportCandidate) {
   return Boolean(
-    candidate.clusterId &&
-      candidate.isFollowUp &&
+    candidate.isFollowUp &&
       ((candidate.newItemCountOnDate ?? 0) > 0 || (candidate.newSourceCountOnDate ?? 0) > 0),
   );
 }
@@ -216,17 +224,10 @@ export function matchesRecentDailyReportSource(
   options?: { exemptSiblingTopicGroups?: ReadonlySet<string> },
 ) {
   const sameCluster = Boolean(candidate.clusterId && recentSource.clusterId && candidate.clusterId === recentSource.clusterId);
-  const isMeaningfulFollowUp = Boolean(
-    sameCluster &&
-      isCandidateEligibleForFollowUpExemption(candidate),
-  );
-
-  if (isMeaningfulFollowUp) {
-    return false;
-  }
-
+  const eligibleForFollowUp = isCandidateEligibleForFollowUpExemption(candidate);
   const candidateSourceKey = buildDailyReportSourceKey(candidate);
   const recentSourceKey = normalizeLegacyParsedSourceKey(recentSource.sourceKey) ?? buildDailyReportSourceKey(recentSource);
+  const isSameSourceKey = Boolean(recentSourceKey && candidateSourceKey === recentSourceKey);
   const hasSameItemSourceKey = Boolean(
     candidate.itemId &&
       recentSource.itemId &&
@@ -234,8 +235,25 @@ export function matchesRecentDailyReportSource(
       candidateSourceKey === `item:${candidate.itemId}` &&
       (!recentSource.sourceKey || recentSourceKey === `item:${recentSource.itemId}`),
   );
+  const isSameItem = Boolean(
+    candidate.itemId &&
+      recentSource.itemId &&
+      candidate.itemId === recentSource.itemId,
+  );
 
-  if ((recentSourceKey && candidateSourceKey === recentSourceKey) || hasSameItemSourceKey || sameCluster) {
+  // Exact same-source / same-item duplicates are always hard-blocked locally.
+  if (hasSameItemSourceKey || isSameItem || (isSameSourceKey && !sameCluster)) {
+    return true;
+  }
+
+  // Suspected next-day follow-ups with fresh items/sources on date are not
+  // hard-killed locally regardless of cluster boundary; ASSESS decides
+  // follow_up vs duplicate semantically against recentTopics.
+  if (eligibleForFollowUp) {
+    return false;
+  }
+
+  if (sameCluster) {
     return true;
   }
 

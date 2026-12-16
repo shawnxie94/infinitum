@@ -188,6 +188,22 @@ function calculateFreshnessScore(
   return Math.round(progress * 2);
 }
 
+function resolveCandidateSourceSignals(candidate: EventBriefingCandidate) {
+  const sourceWeights = candidate.sources
+    .map((source) => source.weight)
+    .filter((weight): weight is number => typeof weight === "number" && Number.isFinite(weight));
+  const maxSourceWeight = typeof candidate.maxSourceWeight === "number" && Number.isFinite(candidate.maxSourceWeight)
+    ? candidate.maxSourceWeight
+    : sourceWeights.length > 0
+      ? Math.max(...sourceWeights)
+      : 100;
+  const hasPrimarySource = typeof candidate.hasPrimarySource === "boolean"
+    ? candidate.hasPrimarySource
+    : candidate.sources.some((source) => source.isPrimary === true);
+
+  return { maxSourceWeight, hasPrimarySource };
+}
+
 export function calculateEventBriefingBaseRankScore(
   candidate: EventBriefingCandidate,
   range: ReturnType<typeof getEventBriefingDateRange>,
@@ -199,13 +215,18 @@ export function calculateEventBriefingBaseRankScore(
   const freshnessScore = calculateFreshnessScore(candidate, range);
   const hasNewFacts = candidate.newItemCountOnDate > 0 || candidate.newSourceCountOnDate > 0;
   const momentumScore = candidate.isFollowUp ? (hasNewFacts ? 6 : 0) : 3;
+  const { maxSourceWeight, hasPrimarySource } = resolveCandidateSourceSignals(candidate);
+  const sourceWeightBonus = clamp(Math.round((maxSourceWeight - 100) * 0.08), -8, 8);
+  const primarySourceBonus = hasPrimarySource ? 4 : 0;
 
   return clamp(
     qualityComponent +
       historicalEvidenceScore +
       sameDayEvidenceScore +
       freshnessScore +
-      momentumScore,
+      momentumScore +
+      sourceWeightBonus +
+      primarySourceBonus,
     0,
     100,
   );
@@ -265,6 +286,7 @@ function toEntryDTO(input: {
       title: item.title,
       summary: item.summary,
       sourceName: item.sourceName,
+      author: item.author ?? null,
       originalUrl: item.originalUrl,
       publishedAt: item.publishedAt.toISOString(),
       publishedAtKnown: item.publishedAtKnown,
@@ -494,24 +516,63 @@ function resolveSelectedChannelIds(
   return [fallback.id];
 }
 
-async function loadDailyReportRankedEntries(options: {
-  date: string;
-  channelIds?: string[];
-}) {
-  const range = getEventBriefingDateRange(options.date);
-  const { config, activeChannels } = await loadEventBriefingRuntime();
-  const selectedChannelIds = resolveSelectedChannelIds(activeChannels, options.channelIds);
-  const selectedChannels = activeChannels.filter((channel) => selectedChannelIds.includes(channel.id));
-  const channelById = new Map(selectedChannels.map((channel) => [channel.id, channel]));
-  const entriesByKey = new Map<string, EventBriefingEntryDTO>();
-  const channelEntries = await Promise.all(
-    selectedChannels.map((channel) => loadEntriesForChannel({
-      channel,
-      range,
-      minRankScore: config.minRankScore,
-      tag: "all",
-    })),
+function hasPositiveDailyReportMinQuota(channel: EventBriefingChannelDTO | undefined) {
+  return (
+    typeof channel?.dailyReportMinQuota === "number" &&
+    Number.isInteger(channel.dailyReportMinQuota) &&
+    channel.dailyReportMinQuota > 0
   );
+}
+
+/**
+ * Resolve deterministic channel ownership when the same event matches multiple
+ * channels. Priority order:
+ * 1. Channel with a positive dailyReportMinQuota beats a non-quota channel.
+ * 2. Specific channel (explicit sourceGroupIds) beats a catch-all channel.
+ * 3. Lower sortOrder (higher configured priority) wins.
+ * 4. Narrower sourceGroupIds scope beats a broader channel.
+ * 5. Lexical channel id tie-break.
+ */
+export function shouldPreferIncomingDailyReportChannel(
+  currentChannel: EventBriefingChannelDTO | undefined,
+  incomingChannel: EventBriefingChannelDTO | undefined,
+): boolean {
+  if (!incomingChannel) return false;
+  if (!currentChannel) return true;
+
+  const currentHasQuota = hasPositiveDailyReportMinQuota(currentChannel);
+  const incomingHasQuota = hasPositiveDailyReportMinQuota(incomingChannel);
+  if (incomingHasQuota !== currentHasQuota) {
+    return incomingHasQuota;
+  }
+
+  const currentIsSpecific = currentChannel.sourceGroupIds.length > 0;
+  const incomingIsSpecific = incomingChannel.sourceGroupIds.length > 0;
+  if (incomingIsSpecific !== currentIsSpecific) {
+    return incomingIsSpecific;
+  }
+
+  if (incomingChannel.sortOrder !== currentChannel.sortOrder) {
+    return incomingChannel.sortOrder < currentChannel.sortOrder;
+  }
+
+  if (
+    currentIsSpecific &&
+    incomingIsSpecific &&
+    incomingChannel.sourceGroupIds.length !== currentChannel.sourceGroupIds.length
+  ) {
+    return incomingChannel.sourceGroupIds.length < currentChannel.sourceGroupIds.length;
+  }
+
+  return incomingChannel.id.localeCompare(currentChannel.id) < 0;
+}
+
+export function mergeDailyReportChannelEntries(
+  channelEntries: EventBriefingEntryDTO[][],
+  channels: EventBriefingChannelDTO[],
+): EventBriefingEntryDTO[] {
+  const channelById = new Map(channels.map((channel) => [channel.id, channel]));
+  const entriesByKey = new Map<string, EventBriefingEntryDTO>();
 
   for (const entry of channelEntries.flat()) {
     const key = `${entry.type}:${entry.id}`;
@@ -523,34 +584,39 @@ async function loadDailyReportRankedEntries(options: {
 
     const currentChannel = channelById.get(current.channelId ?? "");
     const incomingChannel = channelById.get(entry.channelId ?? "");
-    const incomingMoreSpecific =
-      (currentChannel?.sourceGroupIds.length ?? 0) === 0 &&
-      (incomingChannel?.sourceGroupIds.length ?? 0) > 0;
+    const preferIncomingChannel = shouldPreferIncomingDailyReportChannel(currentChannel, incomingChannel);
+    const baseEntry = entry.rankScore > current.rankScore ? entry : current;
+    const ownerEntry = preferIncomingChannel ? entry : current;
 
-    if (entry.rankScore > current.rankScore) {
-      const keepCurrentChannel =
-        Boolean(currentChannel && currentChannel.sourceGroupIds.length > 0 && (incomingChannel?.sourceGroupIds.length ?? 0) === 0);
-      entriesByKey.set(key, incomingMoreSpecific
-        ? entry
-        : {
-            ...entry,
-            channelId: keepCurrentChannel ? current.channelId : entry.channelId,
-            channelName: keepCurrentChannel ? current.channelName : entry.channelName,
-            channelDailyReportMinQuota: keepCurrentChannel
-              ? current.channelDailyReportMinQuota
-              : entry.channelDailyReportMinQuota,
-          });
-    } else if (incomingMoreSpecific) {
-      entriesByKey.set(key, {
-        ...current,
-        channelId: entry.channelId,
-        channelName: entry.channelName,
-        channelDailyReportMinQuota: entry.channelDailyReportMinQuota,
-      });
-    }
+    entriesByKey.set(key, {
+      ...baseEntry,
+      channelId: ownerEntry.channelId,
+      channelName: ownerEntry.channelName,
+      channelDailyReportMinQuota: ownerEntry.channelDailyReportMinQuota,
+    });
   }
 
   return [...entriesByKey.values()].sort(sortEntries);
+}
+
+async function loadDailyReportRankedEntries(options: {
+  date: string;
+  channelIds?: string[];
+}) {
+  const range = getEventBriefingDateRange(options.date);
+  const { config, activeChannels } = await loadEventBriefingRuntime();
+  const selectedChannelIds = resolveSelectedChannelIds(activeChannels, options.channelIds);
+  const selectedChannels = activeChannels.filter((channel) => selectedChannelIds.includes(channel.id));
+  const channelEntries = await Promise.all(
+    selectedChannels.map((channel) => loadEntriesForChannel({
+      channel,
+      range,
+      minRankScore: config.minRankScore,
+      tag: "all",
+    })),
+  );
+
+  return mergeDailyReportChannelEntries(channelEntries, selectedChannels);
 }
 
 export async function resolveDailyReportChannelSourceGroupIds(channelIds?: string[]) {
