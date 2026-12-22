@@ -202,6 +202,35 @@ export type TaskAiCallBreakdownSnapshot = {
   tokenUsageSource?: TaskAiTokenUsageSource;
 };
 
+/** monitor 列表行只需要这些标量字段；四个大 JSON 列仅在详情按需加载。 */
+export type TaskRunListRecord = {
+  id: string;
+  kind: BackgroundTaskRunKind;
+  triggerType: BackgroundTaskRunTrigger;
+  status: BackgroundTaskRunStatus;
+  label: string;
+  entityId: string | null;
+  progressCurrent: number;
+  progressTotal: number;
+  progressLabel: string | null;
+  itemsAdded: number;
+  fullTextFetchedCount: number;
+  aiCallCountActual: number;
+  aiCallCountEstimated: number;
+  cancelRequestedAt: Date | null;
+  startedAt: Date | null;
+  finishedAt: Date | null;
+  errorSummary: string | null;
+};
+
+/** 详情快照在列表字段之外按需读取的四个大 JSON 列；列表模式不加载。 */
+export type TaskRunDetailRecord = TaskRunListRecord & {
+  aiCallBreakdownJson?: string | null;
+  stageTimingsJson?: string | null;
+  taskTimelineJson?: string | null;
+  pipelineCheckpointJson?: string | null;
+};
+
 export type TaskRunSnapshot = {
   id: string;
   kind: BackgroundTaskRunKind;

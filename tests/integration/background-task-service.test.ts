@@ -220,6 +220,292 @@ describe("background task persistence", () => {
     ]);
   });
 
+  it("pushes filtering, ordering and physical pagination down to SQLite with bound parameters", async () => {
+    await prisma.backgroundTaskRun.createMany({
+      data: [
+        {
+          id: "sql-success-ingestion",
+          kind: "ingestion",
+          triggerType: "manual",
+          status: "succeeded",
+          label: "成功抓取",
+          createdAt: new Date("2026-04-12T00:10:00.000Z"),
+          startedAt: new Date("2026-04-12T00:10:00.000Z"),
+        },
+        {
+          id: "sql-failed-ingestion",
+          kind: "ingestion",
+          triggerType: "manual",
+          status: "failed",
+          label: "失败抓取",
+          createdAt: new Date("2026-04-12T00:09:00.000Z"),
+          startedAt: new Date("2026-04-12T00:09:00.000Z"),
+        },
+        {
+          id: "sql-success-report",
+          kind: "daily_report_generate",
+          triggerType: "scheduled",
+          status: "succeeded",
+          label: "成功日报",
+          createdAt: new Date("2026-04-12T00:08:00.000Z"),
+          startedAt: new Date("2026-04-12T00:08:00.000Z"),
+        },
+      ],
+    });
+
+    const queryRawSpy = vi.spyOn(prisma, "$queryRaw");
+    try {
+      const snapshot = await getBackgroundTaskMonitorSnapshot(new Date("2026-04-12T01:00:00.000Z"), {
+        page: 1,
+        pageSize: 5,
+        status: "succeeded",
+        kind: "ingestion",
+        rangeDays: 7,
+        includeDetails: false,
+      });
+
+      expect(snapshot.recentTasks.map((task) => task.id)).toEqual(["sql-success-ingestion"]);
+      expect(snapshot.recentTotal).toBe(1);
+      expect(snapshot.recentTasks[0]?.taskTimeline).toBeUndefined();
+      expect(snapshot.recentTasks[0]?.isDetailLoaded).toBe(false);
+
+      const monitorListQueryCalls = queryRawSpy.mock.calls.filter((calls) => {
+        const sqlText = String((calls[0] as { sql?: unknown } | undefined)?.sql ?? "");
+        return sqlText.includes('FROM "background_task_runs"');
+      });
+      // 运行中任务单独一条物理查询 + 当前列表页一条；不再按状态拆成多次全表扫描。
+      expect(monitorListQueryCalls).toHaveLength(1);
+
+      const rawSql = monitorListQueryCalls[0]?.[0] as { sql: string; values: unknown[] };
+      const normalizedSql = rawSql.sql.replace(/\s+/g, " ");
+      expect(normalizedSql).toContain('ORDER BY COALESCE("startedAt", "createdAt") DESC, "id" DESC');
+      expect(normalizedSql).toContain("LIMIT");
+      expect(normalizedSql).toContain("OFFSET");
+      expect(normalizedSql).not.toContain("aiCallBreakdownJson");
+      expect(normalizedSql).not.toContain("stageTimingsJson");
+      expect(normalizedSql).not.toContain("taskTimelineJson");
+      expect(normalizedSql).not.toContain("pipelineCheckpointJson");
+
+      // 参数绑定：筛选值、页大小、偏移量都通过占位符传入，而不是拼接进 SQL。
+      expect(rawSql.values).toContain("succeeded");
+      expect(rawSql.values).toContain("ingestion");
+      expect(rawSql.values).toContain(5);
+      expect(rawSql.values).toContain(0);
+      expect(rawSql.values).toContainEqual(expect.any(Date));
+    } finally {
+      queryRawSpy.mockRestore();
+    }
+  });
+
+  it("returns an empty page with the total intact when requesting past the last page", async () => {
+    const createdAt = new Date("2026-04-12T00:00:00.000Z");
+    await prisma.backgroundTaskRun.createMany({
+      data: Array.from({ length: 3 }, (_, index) => ({
+        id: `edge-task-${index + 1}`,
+        kind: "ingestion",
+        triggerType: "manual",
+        status: "succeeded",
+        label: `边界任务 ${index + 1}`,
+        createdAt,
+      })),
+    });
+
+    const pastEnd = await getBackgroundTaskMonitorSnapshot(new Date("2026-04-12T01:00:00.000Z"), {
+      page: 4,
+      pageSize: 2,
+    });
+    expect(pastEnd.recentTasks).toEqual([]);
+    expect(pastEnd.recentTotal).toBe(3);
+
+    const pageSizeBeyondTotal = await getBackgroundTaskMonitorSnapshot(new Date("2026-04-12T01:00:00.000Z"), {
+      page: 1,
+      pageSize: 100,
+    });
+    expect(pageSizeBeyondTotal.recentTasks).toHaveLength(3);
+    expect(pageSizeBeyondTotal.recentTotal).toBe(3);
+
+    const smallestPage = await getBackgroundTaskMonitorSnapshot(new Date("2026-04-12T01:00:00.000Z"), {
+      page: 3,
+      pageSize: 1,
+    });
+    expect(smallestPage.recentTasks.map((task) => task.id)).toEqual(["edge-task-1"]);
+  });
+
+  it("walks every page without duplicates or gaps across mixed statuses and tied timestamps", async () => {
+    await prisma.backgroundTaskRun.createMany({
+      data: [
+        {
+          id: "task-tie-a",
+          kind: "precompute",
+          triggerType: "manual",
+          status: "succeeded",
+          label: "同刻并列 A",
+          createdAt: new Date("2026-04-12T00:00:00.000Z"),
+          startedAt: new Date("2026-04-12T00:40:00.000Z"),
+          finishedAt: new Date("2026-04-12T00:41:00.000Z"),
+        },
+        {
+          id: "task-tie-b",
+          kind: "precompute",
+          triggerType: "manual",
+          status: "succeeded",
+          label: "同刻并列 B",
+          createdAt: new Date("2026-04-12T00:00:00.000Z"),
+          startedAt: new Date("2026-04-12T00:40:00.000Z"),
+          finishedAt: new Date("2026-04-12T00:41:00.000Z"),
+        },
+        {
+          id: "task-running",
+          kind: "ingestion",
+          triggerType: "scheduled",
+          status: "running",
+          label: "运行中",
+          createdAt: new Date("2026-04-12T00:00:00.000Z"),
+          startedAt: new Date("2026-04-12T00:50:00.000Z"),
+        },
+        {
+          id: "task-queued-new",
+          kind: "daily_report_generate",
+          triggerType: "scheduled",
+          status: "queued",
+          label: "排队新",
+          createdAt: new Date("2026-04-12T00:45:00.000Z"),
+        },
+        {
+          id: "task-done",
+          kind: "item_cleanup",
+          triggerType: "admin_action",
+          status: "partial",
+          label: "部分成功",
+          createdAt: new Date("2026-04-12T00:00:00.000Z"),
+          startedAt: new Date("2026-04-12T00:30:00.000Z"),
+          finishedAt: new Date("2026-04-12T00:35:00.000Z"),
+        },
+        {
+          id: "task-queued-old",
+          kind: "ingestion",
+          triggerType: "manual",
+          status: "queued",
+          label: "排队旧",
+          createdAt: new Date("2026-04-12T00:10:00.000Z"),
+        },
+      ],
+    });
+
+    const expectedOrder = [
+      "task-running",
+      "task-queued-new",
+      "task-tie-b",
+      "task-tie-a",
+      "task-done",
+      "task-queued-old",
+    ];
+
+    const collectedIds: string[] = [];
+    for (const page of [1, 2, 3]) {
+      const snapshot = await getBackgroundTaskMonitorSnapshot(new Date("2026-04-12T01:00:00.000Z"), {
+        page,
+        pageSize: 2,
+      });
+      collectedIds.push(...snapshot.recentTasks.map((task) => task.id));
+      expect(snapshot.recentTotal).toBe(6);
+    }
+
+    expect(collectedIds).toEqual(expectedOrder);
+    expect(new Set(collectedIds).size).toBe(expectedOrder.length);
+
+    // 排队任务没有 startedAt：时间窗过滤语义与原实现一致（不进时间窗），排序回退 createdAt。
+    const queuedPages = await getBackgroundTaskMonitorSnapshot(new Date("2026-04-12T01:00:00.000Z"), {
+      page: 2,
+      pageSize: 1,
+      status: "queued",
+    });
+    expect(queuedPages.recentTasks.map((task) => task.id)).toEqual(["task-queued-old"]);
+    expect(queuedPages.recentTotal).toBe(2);
+
+    const filteredByRange = await getBackgroundTaskMonitorSnapshot(new Date("2026-04-12T01:00:00.000Z"), {
+      page: 1,
+      pageSize: 10,
+      rangeDays: 7,
+      status: "succeeded",
+    });
+    expect(filteredByRange.recentTasks.map((task) => task.id)).toEqual(["task-tie-b", "task-tie-a"]);
+    expect(filteredByRange.recentTotal).toBe(2);
+  });
+
+  it("keeps multi-megabyte checkpoint payloads out of the list query and loads them on demand", async () => {
+    const blob = "x".repeat(1_500_000);
+    const taskTimelineJson = JSON.stringify([
+      {
+        key: "source_fetch",
+        label: "信息抓取",
+        status: "succeeded",
+        startedAt: null,
+        finishedAt: null,
+        durationMs: null,
+        metrics: [],
+        audit: { blob },
+      },
+    ]);
+    const pipelineCheckpointJson = JSON.stringify({
+      version: 1,
+      pipelineVersion: "daily-report-v2",
+      stage: "write",
+      completedStages: ["prepare"],
+      inputHash: "input-hash",
+      templateSignature: null,
+      candidateSnapshotHash: "candidate-hash",
+      resumeEligible: true,
+      draft: { blob },
+    });
+
+    await prisma.backgroundTaskRun.createMany({
+      data: [1, 2, 3].map((index) => ({
+        id: `json-heavy-${index}`,
+        kind: "daily_report_generate",
+        triggerType: "manual",
+        status: "failed",
+        label: `大 JSON 任务 ${index}`,
+        createdAt: new Date("2026-04-12T00:0" + index + ":00.000Z"),
+        startedAt: new Date("2026-04-12T00:0" + index + ":00.000Z"),
+        taskTimelineJson,
+        pipelineCheckpointJson,
+      })),
+    });
+
+    const heapBeforeList = process.memoryUsage().heapUsed;
+    const listSnapshot = await getBackgroundTaskMonitorSnapshot(new Date("2026-04-12T01:00:00.000Z"), {
+      page: 1,
+      pageSize: 2,
+      includeDetails: false,
+    });
+    const listHeapDelta = process.memoryUsage().heapUsed - heapBeforeList;
+
+    expect(listSnapshot.recentTasks).toHaveLength(2);
+    for (const task of listSnapshot.recentTasks) {
+      expect(task.taskTimeline).toBeUndefined();
+      expect(task.pipelineCheckpoint).toBeUndefined();
+      expect(task.workflowCheckpoint).toBeUndefined();
+      expect(task.aiCallBreakdown).toBeUndefined();
+      expect(task.stageTimings).toEqual([]);
+      expect(task.isDetailLoaded).toBe(false);
+    }
+    // 近似内存证据：库里存有约 9MB 的 JSON，列表页堆增量必须远小于一次性解析全部 payload。
+    expect(listHeapDelta).toBeLessThan(24 * 1024 * 1024);
+    console.info(
+      `[monitor-list] stored JSON ≈ ${(blob.length * 2 * 3 / 1024 / 1024).toFixed(1)} MB, list heap delta = ${(listHeapDelta / 1024 / 1024).toFixed(2)} MB`,
+    );
+
+    // 详情路径（默认 includeDetails）仍按需解析大 JSON。
+    const detailSnapshot = await getBackgroundTaskMonitorSnapshot(new Date("2026-04-12T01:00:00.000Z"), {
+      page: 1,
+      pageSize: 1,
+    });
+    expect(detailSnapshot.recentTasks[0]?.taskTimeline?.[0]?.audit).toEqual({ blob });
+    expect(detailSnapshot.recentTasks[0]?.pipelineCheckpoint?.resumeEligible).toBe(true);
+    expect(detailSnapshot.recentTasks[0]?.checkpointSummary?.resumeEligible).toBe(true);
+  });
+
   it("marks stale running tasks as failed during recovery", async () => {
     const taskRun = await prisma.backgroundTaskRun.create({
       data: {

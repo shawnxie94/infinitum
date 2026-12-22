@@ -682,6 +682,100 @@ describe("TaskMonitorPanel", () => {
     });
   });
 
+  it("issues a single monitor request on mount and exactly one per filter change", async () => {
+    const user = userEvent.setup();
+    const task = {
+      ...buildMonitorSnapshot().runningTasks[0],
+      id: "task-single-request",
+      label: "默认抓取任务",
+      status: "succeeded" as const,
+    };
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(
+      () => Promise.resolve(new Response(JSON.stringify({
+        ...buildMonitorSnapshot(),
+        runningTasks: [],
+        recentTasks: [task],
+        recentTotal: 1,
+        page: 1,
+        pageSize: 10,
+      }))),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderWithProviders(<TaskMonitorPanel runningTasks={[]} recentTasks={[]} />);
+
+    expect(await screen.findByText("默认抓取任务")).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await user.selectOptions(screen.getByLabelText("状态"), "failed");
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/admin/monitor?page=1&pageSize=10&status=failed",
+      expect.objectContaining({ signal: expect.anything() }),
+    );
+
+    // 筛选结果落盘后不应再触发重复请求
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("drops a stale monitor response that resolves after a newer page request", async () => {
+    const user = userEvent.setup();
+    const baseTask = buildMonitorSnapshot().runningTasks[0];
+    const buildPageTasks = (prefix: string, marker: number) =>
+      Array.from({ length: 10 }, (_, index) => ({
+        ...baseTask,
+        id: `${prefix}-task-${index + 1}`,
+        label: `${prefix}任务 ${index + 1}`,
+        status: "succeeded" as const,
+        startedAt: `2026-04-${String(21 - marker).padStart(2, "0")}T00:00:00.000Z`,
+        finishedAt: `2026-04-${String(21 - marker).padStart(2, "0")}T00:00:10.000Z`,
+      }));
+    const pendingResponses: Array<(response: Response) => void> = [];
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(
+      () => new Promise<Response>((resolve) => {
+        pendingResponses.push(resolve);
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const buildPayload = (prefix: string, marker: number) => new Response(JSON.stringify({
+      ...buildMonitorSnapshot(),
+      runningTasks: [],
+      recentTasks: buildPageTasks(prefix, marker),
+      recentTotal: 30,
+      page: marker,
+      pageSize: 10,
+    }));
+
+    renderWithProviders(<TaskMonitorPanel runningTasks={[]} recentTasks={[]} />);
+
+    expect(pendingResponses).toHaveLength(1);
+    pendingResponses[0](buildPayload("第一页", 1));
+    expect(await screen.findByText("第一页任务 1")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "下一页" }));
+    await waitFor(() => expect(pendingResponses).toHaveLength(2));
+
+    await user.click(screen.getByRole("button", { name: "下一页" }));
+    await waitFor(() => expect(pendingResponses).toHaveLength(3));
+
+    // 第三页先返回并落地
+    pendingResponses[2](buildPayload("第三页", 3));
+    expect(await screen.findByText("第三页任务 1")).toBeInTheDocument();
+
+    // 第二页响应迟到：不得覆盖已落地的第三页
+    pendingResponses[1](buildPayload("第二页", 2));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(screen.getByText("第三页任务 1")).toBeInTheDocument();
+    expect(screen.queryByText("第二页任务 1")).not.toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
   it("renders the next page returned by the monitor API without carrying running tasks into every page", async () => {
     const user = userEvent.setup();
     const baseTask = buildMonitorSnapshot().runningTasks[0];
@@ -746,7 +840,10 @@ describe("TaskMonitorPanel", () => {
     expect(screen.getByText("第二页任务 2")).toBeInTheDocument();
     expect(screen.queryByText("第一页任务 1")).not.toBeInTheDocument();
     expect(screen.queryByText("运行中但不属于当前页")).not.toBeInTheDocument();
-    expect(fetchMock).toHaveBeenLastCalledWith("/api/admin/monitor?page=2&pageSize=10");
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/admin/monitor?page=2&pageSize=10",
+      expect.objectContaining({ signal: expect.anything() }),
+    );
   });
 
   it("refreshes task progress from the task detail modal", async () => {
@@ -809,7 +906,10 @@ describe("TaskMonitorPanel", () => {
     await user.click(screen.getByTitle("刷新进度"));
 
     await waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining("/api/admin/monitor?page="));
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining("/api/admin/monitor?page="),
+        expect.objectContaining({ signal: expect.anything() }),
+      );
     });
 
     const dialog = await screen.findByRole("dialog", { name: "任务详情" });

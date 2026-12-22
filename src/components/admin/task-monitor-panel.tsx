@@ -1075,7 +1075,16 @@ export function TaskMonitorPanel({
 
   const hasFilters = statusFilter || kindFilter || timeRangeFilter;
 
+  // 请求序号 + AbortController：翻页/筛选/手动刷新产生的旧请求会被废弃，
+  // 避免响应乱序覆盖新页数据，也避免同参数重复请求堆叠。
+  const monitorRequestSeqRef = useRef(0);
+  const monitorAbortRef = useRef<AbortController | null>(null);
+
   const refreshSnapshot = useCallback(async () => {
+    const requestId = ++monitorRequestSeqRef.current;
+    monitorAbortRef.current?.abort();
+    const abortController = new AbortController();
+    monitorAbortRef.current = abortController;
     setIsRefreshingSnapshot(true);
 
     try {
@@ -1096,8 +1105,14 @@ export function TaskMonitorPanel({
         }
       }
 
-      const response = await fetch(`/api/admin/monitor?${params.toString()}`);
+      const response = await fetch(`/api/admin/monitor?${params.toString()}`, {
+        signal: abortController.signal,
+      });
       const payload = (await response.json()) as BackgroundTaskMonitorSnapshot | { error?: string };
+
+      if (requestId !== monitorRequestSeqRef.current) {
+        return;
+      }
 
       if (!response.ok || !isTaskMonitorSnapshot(payload)) {
         showToast(
@@ -1113,15 +1128,23 @@ export function TaskMonitorPanel({
       });
       setRecentTotal(payload.recentTotal ?? 0);
     } catch {
+      if (requestId !== monitorRequestSeqRef.current) {
+        return;
+      }
       showToast("刷新任务监控失败", "error");
     } finally {
-      setIsRefreshingSnapshot(false);
+      if (requestId === monitorRequestSeqRef.current) {
+        setIsRefreshingSnapshot(false);
+      }
     }
   }, [kindFilter, page, pageSize, showToast, statusFilter, timeRangeFilter]);
 
   // Fetch on mount and whenever page/filter state changes
   useEffect(() => {
     void refreshSnapshot();
+    return () => {
+      monitorAbortRef.current?.abort();
+    };
   }, [refreshSnapshot]);
 
   const handleRefresh = async () => {

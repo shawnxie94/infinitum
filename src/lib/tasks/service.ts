@@ -38,6 +38,8 @@ import {
   type TaskTimelineNodeSnapshot,
   type TaskPipelineCheckpoint,
   type TaskCheckpointSummary,
+  type TaskRunDetailRecord,
+  type TaskRunListRecord,
   type TaskRunSnapshot,
   type TaskScheduleSnapshot,
   type BackgroundTaskRunKind,
@@ -199,35 +201,90 @@ export async function listRecentTaskRuns(input: { limit: number }) {
   return findRecentTaskRuns(input.limit);
 }
 
+/**
+ * monitor 查询只取列表需要的标量列；四个大 JSON 列仅在 includeDetails 时读取，
+ * 详情展示走按需的 /api/admin/monitor/tasks/[id]。
+ */
+const TASK_MONITOR_RUN_SCALAR_COLUMNS = Prisma.sql`
+  "id",
+  "kind",
+  "triggerType",
+  "status",
+  "label",
+  "entityId",
+  "progressCurrent",
+  "progressTotal",
+  "progressLabel",
+  "itemsAdded",
+  "fullTextFetchedCount",
+  "aiCallCountActual",
+  "aiCallCountEstimated",
+  "cancelRequestedAt",
+  "startedAt",
+  "finishedAt",
+  "errorSummary"
+`;
+const TASK_MONITOR_RUN_DETAIL_JSON_COLUMNS = Prisma.sql`
+  "aiCallBreakdownJson",
+  "stageTimingsJson",
+  "taskTimelineJson",
+  "pipelineCheckpointJson"
+`;
+
+function buildTaskMonitorWhereSql(opts: {
+  status?: BackgroundTaskRunStatus | { in: BackgroundTaskRunStatus[] } | null;
+  kind?: BackgroundTaskRunKind | null;
+  startedAt?: { gte: Date } | null;
+}): Prisma.Sql {
+  const conditions: Prisma.Sql[] = [];
+  const statuses = typeof opts.status === "object" && opts.status && "in" in opts.status
+    ? opts.status.in
+    : opts.status
+      ? [opts.status]
+      : [];
+
+  if (statuses.length > 0) {
+    conditions.push(Prisma.sql`"status" IN (${Prisma.join(statuses)})`);
+  }
+  if (opts.kind) {
+    conditions.push(Prisma.sql`"kind" = ${opts.kind}`);
+  }
+  // 与既有语义一致：时间窗过滤只看 startedAt 原始列（排队任务无 startedAt，不进时间窗），
+  // 排序才回退 createdAt。
+  if (opts.startedAt) {
+    conditions.push(Prisma.sql`"startedAt" >= ${opts.startedAt.gte}`);
+  }
+
+  // Prisma.empty 是真值对象，不能作为三元分支的哨兵；必须按条件数量决定是否拼 WHERE。
+  return conditions.length > 0 ? Prisma.sql`WHERE ${Prisma.join(conditions, " AND ")}` : Prisma.empty;
+}
+
+/**
+ * 过滤、排序、分页全部下推 SQLite：参数绑定（Prisma.sql 模板），无全量读取。
+ * 排序键保留既有语义：COALESCE(startedAt, createdAt) DESC，同值按 id DESC 保证跨页稳定。
+ */
 async function findTaskMonitorRuns(opts: {
   pageSize?: number;
   skip?: number;
   status?: BackgroundTaskRunStatus | { in: BackgroundTaskRunStatus[] } | null;
   kind?: BackgroundTaskRunKind | null;
   startedAt?: { gte: Date } | null;
-}) {
-  const normalizedStatuses = typeof opts.status === "object" && opts.status && "in" in opts.status
-    ? opts.status.in
-    : opts.status
-      ? [opts.status]
-      : [null];
+  includeDetails?: boolean;
+}): Promise<TaskRunListRecord[]> {
+  const whereSql = buildTaskMonitorWhereSql(opts);
+  const columns = opts.includeDetails
+    ? Prisma.sql`${TASK_MONITOR_RUN_SCALAR_COLUMNS}, ${TASK_MONITOR_RUN_DETAIL_JSON_COLUMNS}`
+    : TASK_MONITOR_RUN_SCALAR_COLUMNS;
+  const limitSql = opts.pageSize === undefined
+    ? Prisma.empty
+    : Prisma.sql` LIMIT ${opts.pageSize} OFFSET ${opts.skip ?? 0}`;
 
-  const runs = await Promise.all(normalizedStatuses.map((status) => prisma.backgroundTaskRun.findMany({
-    where: {
-      ...(status ? { status } : {}),
-      ...(opts.kind ? { kind: opts.kind } : {}),
-      ...(opts.startedAt ? { startedAt: opts.startedAt } : {}),
-    },
-  })));
-
-  return runs
-    .flat()
-    .sort((left, right) => {
-      const leftTime = (left.startedAt ?? left.createdAt).getTime();
-      const rightTime = (right.startedAt ?? right.createdAt).getTime();
-      return rightTime - leftTime || right.id.localeCompare(left.id);
-    })
-    .slice(opts.skip ?? 0, (opts.skip ?? 0) + (opts.pageSize ?? Number.MAX_SAFE_INTEGER));
+  return prisma.$queryRaw<TaskRunListRecord[]>(Prisma.sql`
+    SELECT ${columns}
+    FROM "background_task_runs"
+    ${whereSql}
+    ORDER BY COALESCE("startedAt", "createdAt") DESC, "id" DESC${limitSql}
+  `);
 }
 
 export async function updateTaskRun(
@@ -299,29 +356,7 @@ function buildTaskCheckpointSummary(taskRun: { pipelineCheckpointJson?: string |
   };
 }
 
-export function toTaskRunSnapshot(taskRun: {
-  id: string;
-  kind: BackgroundTaskRunKind;
-  triggerType: EnqueueTaskRunInput["triggerType"];
-  status: "queued" | "running" | "succeeded" | "failed" | "partial" | "cancelled";
-  label: string;
-  entityId: string | null;
-  progressCurrent: number;
-  progressTotal: number;
-  progressLabel: string | null;
-  itemsAdded: number;
-  fullTextFetchedCount: number;
-  aiCallCountActual: number;
-  aiCallCountEstimated: number;
-  aiCallBreakdownJson: string | null;
-  cancelRequestedAt: Date | null;
-  startedAt: Date | null;
-  finishedAt: Date | null;
-  errorSummary: string | null;
-  stageTimingsJson: string | null;
-  taskTimelineJson: string | null;
-  pipelineCheckpointJson?: string | null;
-}, options: { isDetailLoaded?: boolean } = {}): TaskRunSnapshot {
+export function toTaskRunSnapshot(taskRun: TaskRunDetailRecord, options: { isDetailLoaded?: boolean } = {}): TaskRunSnapshot {
   return {
     id: taskRun.id,
     kind: taskRun.kind,
@@ -350,15 +385,43 @@ export function toTaskRunSnapshot(taskRun: {
   };
 }
 
-export function toTaskRunListSnapshot(taskRun: Parameters<typeof toTaskRunSnapshot>[0]): TaskRunSnapshot {
-  const snapshot = toTaskRunSnapshot(taskRun, { isDetailLoaded: false });
+/**
+ * 列表快照：只携带列表行标量字段，不解析任何大 JSON 列。
+ * checkpoint 摘要、AI 用量、时间线等详情统一由详情接口按需加载。
+ */
+export function toTaskRunListSnapshot(taskRun: TaskRunListRecord): TaskRunSnapshot {
   return {
-    ...snapshot,
+    id: taskRun.id,
+    kind: taskRun.kind,
+    triggerType: taskRun.triggerType,
+    status: taskRun.status,
+    label: taskRun.label,
+    entityId: taskRun.entityId,
+    progressCurrent: taskRun.progressCurrent,
+    progressTotal: taskRun.progressTotal,
+    progressLabel: taskRun.progressLabel,
+    itemsAdded: taskRun.itemsAdded,
+    fullTextFetchedCount: taskRun.fullTextFetchedCount,
+    aiCallCountActual: taskRun.aiCallCountActual,
+    aiCallCountEstimated: taskRun.aiCallCountEstimated,
     aiCallBreakdown: undefined,
+    cancelRequestedAt: taskRun.cancelRequestedAt?.toISOString() ?? null,
+    startedAt: taskRun.startedAt?.toISOString() ?? null,
+    finishedAt: taskRun.finishedAt?.toISOString() ?? null,
+    errorSummary: taskRun.errorSummary,
     stageTimings: [],
     taskTimeline: undefined,
     pipelineCheckpoint: undefined,
     workflowCheckpoint: undefined,
+    checkpointSummary: {
+      pipelineStage: null,
+      resumeEligible: false,
+      resumeFrom: null,
+      reviewStatus: null,
+      workflowStage: null,
+      workflowStatus: null,
+    },
+    isDetailLoaded: false,
   };
 }
 
@@ -804,27 +867,32 @@ export async function getBackgroundTaskMonitorSnapshot(
   const pageSize = opts?.pageSize ?? 20;
   const skip = (page - 1) * pageSize;
   const where = buildBackgroundTaskMonitorWhere(now, opts);
+  const startedAtRange = getTaskMonitorStartedAtRange(now, opts?.timeRange, opts?.rangeDays);
+  const kind = opts?.kind ?? null;
+  const includeDetails = opts?.includeDetails !== false;
   const runningStatus = getRunningTaskStatusFilter(opts?.status);
 
   const [runningTasks, recentTasks, recentTotal] = await Promise.all([
     runningStatus
       ? findTaskMonitorRuns({
           status: runningStatus,
-          kind: opts?.kind ?? null,
-          startedAt: getTaskMonitorStartedAtRange(now, opts?.timeRange, opts?.rangeDays),
+          kind,
+          startedAt: startedAtRange,
+          includeDetails,
         })
-      : Promise.resolve([]),
+      : Promise.resolve([] as TaskRunListRecord[]),
     findTaskMonitorRuns({
       status: opts?.status ?? null,
-      kind: opts?.kind ?? null,
-      startedAt: getTaskMonitorStartedAtRange(now, opts?.timeRange, opts?.rangeDays),
+      kind,
+      startedAt: startedAtRange,
       pageSize,
       skip,
+      includeDetails,
     }),
     prisma.backgroundTaskRun.count({ where }),
   ]);
 
-  const snapshotMapper = opts?.includeDetails === false ? toTaskRunListSnapshot : toTaskRunSnapshot;
+  const snapshotMapper = includeDetails ? toTaskRunSnapshot : toTaskRunListSnapshot;
 
   return {
     schedule: toTaskScheduleSnapshot(schedule, now),
