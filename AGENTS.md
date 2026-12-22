@@ -46,6 +46,14 @@ npm run build
 | DB schema / setup | `npm run schema:generate && vitest run tests/integration/sqlite-setup.test.ts` |
 | 宽改动 / 收工 | `npm test` 与/或 `npm run lint` |
 
+## Release / 发布
+
+发布清单按变更风险分级，见 `docs/release-checklist.md`，最小证据模板见 `docs/templates/release-result.yaml`。
+
+- L0 文档变更不进入生产发布流程；L1 普通代码修复只需 CI/测试绿、镜像核对、发布、关键接口冒烟与一次自然健康探测或短观察，不要求全量备份和固定 30 分钟观察。
+- L2 schema/索引变更增加磁盘余量核对、幂等升级与查询计划验证，沿用现有可用备份，不默认新做全量库备份；L3 数据迁移/不可逆或高风险变更才要求全量备份、回退演练和较长观察窗口。
+- 一次派工授权覆盖预检→发布→验证，版本按规则自动递增（仅必要时人工确认），只保留一份最小发布证据。发布后健康接口、关键页面、容器重启/内存、watchdog 与回退门槛不得降低。
+
 ## Layout
 
 ```text

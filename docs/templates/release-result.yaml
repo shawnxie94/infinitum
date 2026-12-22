@@ -1,0 +1,19 @@
+# Infinitum 最小发布证据模板
+# 复制到 .agent/releases/<env>-<version>-release-result.yaml 后填写；
+# 校验：release_contract.py validate-result <result-file>
+schema_version: 1
+status: blocked              # pass | failed | rolled_back | blocked
+environment: production
+risk_tier: L1                # L0 | L1 | L2 | L3
+candidate_commit_sha: ""
+artifact_digest_or_tag: ""   # 版本 tag + app/worker 镜像 digest
+quality_gate_evidence: ""    # CI/测试/类型/lint/构建结果摘要；L2 追加磁盘余量、幂等升级、查询计划；L3 追加备份与回退演练
+approval_evidence: ""        # 一次派工授权引用；版本自动递增规则或必要的人工确认
+runbook: ".agent/project-profile/production-release-runbook.md"
+rollback_version: ""         # 回退镜像 tag；含不可逆变更时同时记录可用备份文件名
+deploy_steps: []
+smoke_results: []            # 健康接口、关键页面、容器状态/重启、内存护栏、watchdog
+observation_result: ""       # 自然健康探测/短观察；L3 记录较长观察窗口
+rollback_status: not_needed  # not_needed | ready | executed | failed
+residual_risks: []
+next_action: ""

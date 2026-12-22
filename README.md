@@ -157,6 +157,8 @@ scripts/backup-sqlite.sh <db-path> <backup-dir> [retain-days=14]
 
 恢复：停止 app 与 worker 后，用快照文件替换数据卷内的 db 文件再启动。建议每日定时备份并将备份目录指向宿主机挂载或外部存储。
 
+版本化发布的预检、风险分级与最小证据要求见 [docs/release-checklist.md](docs/release-checklist.md)。
+
 ## FAQ
 
 ### 为什么改了源码里的默认来源或提示词，线上没有变化？
