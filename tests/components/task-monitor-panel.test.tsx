@@ -776,6 +776,126 @@ describe("TaskMonitorPanel", () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
+  it("retrieves a deep-link task by id when it is outside the bounded running collection and current page", async () => {
+    const deepLinkTask = {
+      ...buildMonitorSnapshot().runningTasks[0],
+      id: "deep-link-task",
+      label: "深链积压任务",
+      status: "queued" as const,
+      isDetailLoaded: true,
+    };
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation((input) => {
+      const url = String(input);
+      if (url.includes("/api/admin/monitor/tasks/deep-link-task")) {
+        return Promise.resolve(new Response(JSON.stringify({ task: deepLinkTask })));
+      }
+      return Promise.resolve(new Response(JSON.stringify({
+        ...buildMonitorSnapshot(),
+        runningTasks: [],
+        recentTasks: [],
+        recentTotal: 0,
+        page: 1,
+        pageSize: 10,
+      })));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderWithProviders(
+      <TaskMonitorPanel runningTasks={[]} recentTasks={[]} initialFocusTaskId="deep-link-task" />,
+    );
+
+    // 快照集合不含该任务：详情按单个 ID 回查并打开。
+    const dialog = await screen.findByRole("dialog", { name: "任务详情" });
+    expect(within(dialog).getByText("深链积压任务")).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith("/api/admin/monitor/tasks/deep-link-task");
+
+    // 列表刷新后集合仍不含该任务：回查不重复发起。
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/admin/monitor?page=1&pageSize=10",
+        expect.objectContaining({ signal: expect.anything() }),
+      );
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(
+      fetchMock.mock.calls.filter(([url]) => String(url).includes("/tasks/deep-link-task")),
+    ).toHaveLength(1);
+  });
+
+  it("keeps a selected task open across page changes while showing the new page rows", async () => {
+    const user = userEvent.setup();
+    const baseTask = buildMonitorSnapshot().runningTasks[0];
+    const pageOneTasks = Array.from({ length: 10 }, (_, index) => ({
+      ...baseTask,
+      id: `page-1-task-${index + 1}`,
+      label: `第一页任务 ${index + 1}`,
+      status: "succeeded" as const,
+    }));
+    const pageTwoTasks = Array.from({ length: 10 }, (_, index) => ({
+      ...baseTask,
+      id: `page-2-task-${index + 1}`,
+      label: `第二页任务 ${index + 1}`,
+      status: "failed" as const,
+    }));
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation((input) => {
+      const url = new URL(String(input), "http://localhost");
+      const requestedPage = Number(url.searchParams.get("page")) || 1;
+      const tasks = requestedPage === 2 ? pageTwoTasks : pageOneTasks;
+      return Promise.resolve(new Response(JSON.stringify({
+        ...buildMonitorSnapshot(),
+        runningTasks: [],
+        recentTasks: tasks,
+        recentTotal: 20,
+        page: requestedPage,
+        pageSize: 10,
+      })));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderWithProviders(<TaskMonitorPanel runningTasks={[]} recentTasks={[]} />);
+
+    await user.click(await screen.findByRole("button", { name: /第一页任务 3/ }));
+    const dialog = await screen.findByRole("dialog", { name: "任务详情" });
+    expect(within(dialog).getByText(/page-1-task-3/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "下一页" }));
+
+    // 新页落地后：跨页已选任务详情保持打开，行内容切换为新页。
+    expect(await screen.findByText("第二页任务 1")).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "任务详情" })).toBeInTheDocument();
+    expect(within(screen.getByRole("dialog", { name: "任务详情" })).getByText(/page-1-task-3/)).toBeInTheDocument();
+  });
+
+  it("shows the empty state when the monitor snapshot has no tasks", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(() =>
+      Promise.resolve(new Response(JSON.stringify({
+        ...buildMonitorSnapshot(),
+        runningTasks: [],
+        recentTasks: [],
+        recentTotal: 0,
+        page: 1,
+        pageSize: 10,
+      }))));
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderWithProviders(<TaskMonitorPanel runningTasks={[]} recentTasks={[]} />);
+
+    expect(await screen.findByText("暂无任务")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("survives an unauthorized monitor payload with an error toast and stays on the empty state", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(() =>
+      Promise.resolve(new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401 })));
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderWithProviders(<TaskMonitorPanel runningTasks={[]} recentTasks={[]} />);
+
+    expect(await screen.findByText("Unauthorized")).toBeInTheDocument();
+    expect(await screen.findByText("暂无任务")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
   it("renders the next page returned by the monitor API without carrying running tasks into every page", async () => {
     const user = userEvent.setup();
     const baseTask = buildMonitorSnapshot().runningTasks[0];

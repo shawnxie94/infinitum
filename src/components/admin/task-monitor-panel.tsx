@@ -1029,6 +1029,9 @@ export function TaskMonitorPanel({
     });
   }, [isDetailOpen, loadTaskDetail, selectedTask]);
 
+  // 有界运行集合/当前页可能不含深链任务：每个 ID 只按详情接口回查一次，避免重复请求。
+  const deepLinkTriedTaskIdsRef = useRef<Set<string>>(new Set());
+
   useEffect(() => {
     if (initialFocusTaskId === pendingRouteTaskIdRef.current) {
       pendingRouteTaskIdRef.current = null;
@@ -1047,6 +1050,24 @@ export function TaskMonitorPanel({
 
     const initialTask = allTasks.find((task) => task.id === initialFocusTaskId);
     if (!initialTask) {
+      // 运行集合有界、列表只回当前页：被截断的深链任务按单个 ID 回查详情，不静默丢失。
+      if (
+        selectedTask?.id !== initialFocusTaskId &&
+        !deepLinkTriedTaskIdsRef.current.has(initialFocusTaskId)
+      ) {
+        deepLinkTriedTaskIdsRef.current.add(initialFocusTaskId);
+        void loadTaskDetail(initialFocusTaskId).then((detail) => {
+          if (!detail) {
+            return;
+          }
+          if (closedByUserRef.current) {
+            closedByUserRef.current = false;
+            return;
+          }
+          setSelectedTask(detail);
+          setIsDetailOpen(true);
+        });
+      }
       return;
     }
 
@@ -1059,7 +1080,7 @@ export function TaskMonitorPanel({
       setSelectedTask(initialTask);
       setIsDetailOpen(true);
     }
-  }, [allTasks, initialFocusTaskId, isDetailOpen, selectedTask?.id]);
+  }, [allTasks, initialFocusTaskId, isDetailOpen, loadTaskDetail, selectedTask?.id]);
 
   const visibleRecentTasks = useMemo(
     () => filterTasks(taskLists.recentTasks, statusFilter, kindFilter, timeRangeFilter),

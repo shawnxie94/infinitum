@@ -66,6 +66,12 @@ import { DAILY_REPORT_RECOVERY_STAGE_LABELS, getDailyReportRecoveryStages } from
 
 export const TASK_RUN_CANCELLED_MESSAGE = "管理员手动终止任务。";
 export const TASK_RUN_CANCELLED_LABEL = "任务已终止";
+/**
+ * 运行集合只用于前端详情同步，不用于展示全量任务；必须在 SQL 层设上限，
+ * 防止 queued/running 积压把快照返回体和内存拖成无界。
+ * 被截断的任务不丢：详情按单个 ID 经 /api/admin/monitor/tasks/[id] 回查。
+ */
+export const TASK_MONITOR_RUNNING_TASKS_LIMIT = 200;
 const DEFAULT_DAILY_REPORT_CHANNEL_IDS = ["important"];
 
 /** monitor 展示路径：仅已知 key、默认 11 键兜底、标签表顺序，last-key-wins。 */
@@ -879,6 +885,8 @@ export async function getBackgroundTaskMonitorSnapshot(
           kind,
           startedAt: startedAtRange,
           includeDetails,
+          pageSize: TASK_MONITOR_RUNNING_TASKS_LIMIT,
+          skip: 0,
         })
       : Promise.resolve([] as TaskRunListRecord[]),
     findTaskMonitorRuns({

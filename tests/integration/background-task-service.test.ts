@@ -7,6 +7,7 @@ import {
   getBackgroundTaskMonitorSnapshot,
   ensureDefaultIngestionSchedule,
   enqueueTaskRun,
+  getTaskRun,
   listRecentTaskRuns,
   requestTaskRunCancellation,
   resumeTaskRun,
@@ -504,6 +505,72 @@ describe("background task persistence", () => {
     expect(detailSnapshot.recentTasks[0]?.taskTimeline?.[0]?.audit).toEqual({ blob });
     expect(detailSnapshot.recentTasks[0]?.pipelineCheckpoint?.resumeEligible).toBe(true);
     expect(detailSnapshot.recentTasks[0]?.checkpointSummary?.resumeEligible).toBe(true);
+  });
+
+  it("caps the running collection in SQL for every snapshot mode and keeps truncated tasks reachable by id", async () => {
+    const base = new Date("2026-04-12T00:00:00.000Z");
+    // 210 条积压 queued 超过运行集合上限；最新 200 条应返回，最老任务被截断但不丢失。
+    await prisma.backgroundTaskRun.createMany({
+      data: Array.from({ length: 210 }, (_, index) => ({
+        id: `backlog-${String(index + 1).padStart(4, "0")}`,
+        kind: "daily_report_generate",
+        triggerType: "scheduled",
+        status: "queued",
+        label: `积压任务 ${index + 1}`,
+        createdAt: new Date(base.getTime() + index * 1000),
+        taskTimelineJson: JSON.stringify([
+          {
+            key: "source_fetch",
+            label: "信息抓取",
+            status: "succeeded",
+            startedAt: null,
+            finishedAt: null,
+            durationMs: null,
+            metrics: [],
+          },
+        ]),
+      })),
+    });
+
+    const queryRawSpy = vi.spyOn(prisma, "$queryRaw");
+    try {
+      // 默认参数（无 opts，tests/内部调用语义）同样受 SQL 上限约束。
+      const defaultMode = await getBackgroundTaskMonitorSnapshot(new Date("2026-04-12T01:00:00.000Z"));
+      expect(defaultMode.runningTasks).toHaveLength(200);
+      expect(defaultMode.runningTasks.some((task) => task.id === "backlog-0001")).toBe(false);
+      // 默认模式仍是详情快照：running 行含解析后的 timeline。
+      expect(defaultMode.runningTasks[0]?.taskTimeline?.[0]?.key).toBe("source_fetch");
+
+      // API 首屏语义（includeDetails:false）同样有界且只含标量字段。
+      const firstScreen = await getBackgroundTaskMonitorSnapshot(new Date("2026-04-12T01:00:00.000Z"), {
+        page: 1,
+        pageSize: 20,
+        includeDetails: false,
+      });
+      expect(firstScreen.runningTasks).toHaveLength(200);
+      expect(firstScreen.runningTasks[0]?.taskTimeline).toBeUndefined();
+      expect(firstScreen.runningTasks[0]?.isDetailLoaded).toBe(false);
+      expect(firstScreen.recentTotal).toBe(210);
+
+      const runningQueryCalls = queryRawSpy.mock.calls.filter((calls) => {
+        const sqlText = String((calls[0] as { sql?: unknown } | undefined)?.sql ?? "");
+        return sqlText.includes("background_task_runs") && sqlText.includes('"status" IN');
+      });
+      expect(runningQueryCalls.length).toBeGreaterThanOrEqual(2);
+      for (const calls of runningQueryCalls) {
+        const rawSql = calls[0] as { sql: string; values: unknown[] };
+        expect(rawSql.sql.replace(/\s+/g, " ")).toContain("LIMIT");
+        expect(rawSql.values).toContain(200);
+        expect(rawSql.values).toContain(0);
+      }
+
+      // 被截断的最老积压任务不丢：按单个 ID 回查详情接口的数据源仍可取回。
+      const truncated = await getTaskRun("backlog-0001");
+      expect(truncated?.id).toBe("backlog-0001");
+      expect(truncated?.status).toBe("queued");
+    } finally {
+      queryRawSpy.mockRestore();
+    }
   });
 
   it("marks stale running tasks as failed during recovery", async () => {
