@@ -1,6 +1,8 @@
 import type { HeaderLink } from "@prisma/client";
 
+import { DEFAULT_FEED_CACHE_TTL_MS } from "@/config/constants";
 import { prisma } from "@/lib/db";
+import { invalidateFeedCache, withFeedCache } from "@/lib/feed/cache";
 import type { AdminHeaderLink } from "@/lib/settings/types";
 
 export type HeaderLinkInput = {
@@ -89,12 +91,18 @@ export function serializeAdminHeaderLink(link: HeaderLink): AdminHeaderLink {
 }
 
 export async function listPublicHeaderLinks(): Promise<AdminHeaderLink[]> {
-  const links = await prisma.headerLink.findMany({
-    where: { enabled: true },
-    orderBy: [{ sortOrder: "asc" }, { label: "asc" }],
-  });
+  return withFeedCache(
+    "public:header-links",
+    async () => {
+      const links = await prisma.headerLink.findMany({
+        where: { enabled: true },
+        orderBy: [{ sortOrder: "asc" }, { label: "asc" }],
+      });
 
-  return links.map(serializeAdminHeaderLink);
+      return links.map(serializeAdminHeaderLink);
+    },
+    DEFAULT_FEED_CACHE_TTL_MS,
+  );
 }
 
 export async function listAdminHeaderLinks(): Promise<AdminHeaderLink[]> {
@@ -108,6 +116,7 @@ export async function listAdminHeaderLinks(): Promise<AdminHeaderLink[]> {
 export async function createHeaderLink(input: HeaderLinkInput) {
   const data = validateHeaderLinkInput(input);
   const link = await prisma.headerLink.create({ data });
+  invalidateFeedCache();
 
   return serializeAdminHeaderLink(link);
 }
@@ -118,6 +127,7 @@ export async function updateHeaderLink(id: string, input: HeaderLinkInput) {
     where: { id },
     data,
   });
+  invalidateFeedCache();
 
   return serializeAdminHeaderLink(link);
 }
@@ -126,6 +136,7 @@ export async function deleteHeaderLink(id: string) {
   await prisma.headerLink.delete({
     where: { id },
   });
+  invalidateFeedCache();
 }
 
 export async function reorderHeaderLinks(linkIds: string[]) {
@@ -152,6 +163,7 @@ export async function reorderHeaderLinks(linkIds: string[]) {
       }),
     ),
   );
+  invalidateFeedCache();
 
   return listAdminHeaderLinks();
 }

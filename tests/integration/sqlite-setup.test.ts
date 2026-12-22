@@ -71,6 +71,61 @@ describe("sqlite setup", () => {
     expect(runSqlite(dbPath, `SELECT COUNT(*) FROM pragma_table_info('sources') WHERE "name" IN ('weight', 'isPrimary')`)).toBe("2");
   }, 30_000);
 
+  it("creates feed version probe indexes and keeps probe queries free of temp B-tree sorts", () => {
+    const tempDir = mkdtempSync(path.join(os.tmpdir(), "infinitum-sqlite-feed-indexes-"));
+    const dbPath = path.join(tempDir, "feed-indexes.db");
+    tempDirs.push(tempDir);
+
+    execFileSync("node", ["scripts/setup-sqlite.mjs", dbPath, "--reset"], {
+      cwd: process.cwd(),
+      encoding: "utf8",
+    });
+
+    expect(runSqlite(dbPath, `SELECT COUNT(*) FROM "sqlite_master" WHERE type = 'index' AND name IN ('items_status_updatedAt_id_idx', 'sources_updatedAt_id_idx', 'source_groups_updatedAt_id_idx')`)).toBe("3");
+
+    const itemProbePlan = runSqlite(
+      dbPath,
+      `EXPLAIN QUERY PLAN SELECT "id", "updatedAt" FROM "items" WHERE "status" = 'processed' AND "moderationStatus" IN ('allowed', 'restored') AND "sourceId" IN (SELECT "id" FROM "sources" WHERE "enabled" = 1) ORDER BY "updatedAt" DESC, "id" DESC LIMIT 1;`,
+    );
+    expect(itemProbePlan).toContain("items_status_updatedAt_id_idx");
+    expect(itemProbePlan).not.toContain("TEMP B-TREE");
+
+    const sourceProbePlan = runSqlite(
+      dbPath,
+      `EXPLAIN QUERY PLAN SELECT "id", "updatedAt" FROM "sources" ORDER BY "updatedAt" DESC, "id" DESC LIMIT 1;`,
+    );
+    expect(sourceProbePlan).toContain("sources_updatedAt_id_idx");
+    expect(sourceProbePlan).not.toContain("TEMP B-TREE");
+
+    const sourceGroupProbePlan = runSqlite(
+      dbPath,
+      `EXPLAIN QUERY PLAN SELECT "id", "updatedAt" FROM "source_groups" ORDER BY "updatedAt" DESC, "id" DESC LIMIT 1;`,
+    );
+    expect(sourceGroupProbePlan).toContain("source_groups_updatedAt_id_idx");
+    expect(sourceGroupProbePlan).not.toContain("TEMP B-TREE");
+
+    // 模拟升级前无这些索引的旧库；重复 setup 应幂等补建且不改业务数据。
+    runSqlite(dbPath, `
+      DROP INDEX "items_status_updatedAt_id_idx";
+      DROP INDEX "sources_updatedAt_id_idx";
+      DROP INDEX "source_groups_updatedAt_id_idx";
+      INSERT INTO "sources" ("id", "name", "rssUrl", "siteUrl", "enabled", "createdAt", "updatedAt")
+        VALUES ('source-index', 'Index Source', 'https://index.example.com/feed.xml', 'https://index.example.com', 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+      INSERT INTO "source_groups" ("id", "name", "color", "sortOrder", "createdAt", "updatedAt")
+        VALUES ('group-index', 'Index Group', '', 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+    `);
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      execFileSync("node", ["scripts/setup-sqlite.mjs", dbPath], {
+        cwd: process.cwd(),
+        encoding: "utf8",
+      });
+      expect(runSqlite(dbPath, `SELECT COUNT(*) FROM "sqlite_master" WHERE type = 'index' AND name IN ('items_status_updatedAt_id_idx', 'sources_updatedAt_id_idx', 'source_groups_updatedAt_id_idx')`)).toBe("3");
+      expect(runSqlite(dbPath, `SELECT COUNT(*) FROM "sources" WHERE "id" = 'source-index'`)).toBe("1");
+      expect(runSqlite(dbPath, `SELECT COUNT(*) FROM "source_groups" WHERE "id" = 'group-index'`)).toBe("1");
+    }
+  }, 30_000);
+
   it("migrates legacy ISO and Prisma epoch-millisecond dates once, preserving legacy values", () => {
     const tempDir = mkdtempSync(path.join(os.tmpdir(), "infinitum-sqlite-window-upgrade-"));
     const dbPath = path.join(tempDir, "legacy-window.db");

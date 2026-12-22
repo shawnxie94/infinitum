@@ -1,5 +1,4 @@
 import type { Metadata } from "next";
-import { headers } from "next/headers";
 
 import { FeedPanel } from "@/components/feed/feed-panel";
 import {
@@ -9,6 +8,7 @@ import {
 } from "@/lib/feed/service";
 import { resolveFeedRequest } from "@/lib/feed/request";
 import type { FeedEntryDTO, FeedFilters, FeedRange } from "@/lib/feed/types";
+import { resolveSiteOrigin } from "@/lib/http/public-origin";
 import { listPublicHeaderLinks } from "@/lib/settings/service";
 import {
   buildBreadcrumbListJsonLd,
@@ -178,7 +178,6 @@ export async function generateMetadata({ searchParams }: PageProps): Promise<Met
 }
 
 export default async function Home({ searchParams }: PageProps) {
-  const requestHeaders = await headers();
   const resolvedSearchParams = (await searchParams) ?? {};
   const { filters, pagination } = resolveFeedRequest(resolvedSearchParams);
   const initialCreatedRangeExplicit = hasExplicitHomeCreatedTimeFilter(resolvedSearchParams);
@@ -189,7 +188,7 @@ export default async function Home({ searchParams }: PageProps) {
     listPublicHeaderLinks(),
   ]);
   const { title, description } = buildFeedMetadataText(filters);
-  const pageUrl = getSiteOrigin(requestHeaders);
+  const pageUrl = resolveSiteOrigin();
   const jsonLd = buildFeedPageJsonLd(feed.items, pageUrl, title, description);
 
   return (

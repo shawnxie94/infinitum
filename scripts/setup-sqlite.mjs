@@ -889,6 +889,10 @@ function applyAdditiveSchemaUpgrades() {
       CREATE INDEX IF NOT EXISTS "items_aggregationParseStatus_nextProcessingRetryAt_idx" ON "items"("aggregationParseStatus", "nextProcessingRetryAt");
       CREATE INDEX IF NOT EXISTS "items_publishedAtKnown_publishedAt_idx" ON "items"("publishedAtKnown", "publishedAt");
       CREATE INDEX IF NOT EXISTS "items_publishedAtKnown_createdAt_idx" ON "items"("publishedAtKnown", "createdAt");
+      CREATE INDEX IF NOT EXISTS "items_status_updatedAt_id_idx" ON "items"("status", "updatedAt", "id");
+      CREATE INDEX IF NOT EXISTS "items_status_moderationStatus_updatedAt_idx" ON "items"("status", "moderationStatus", "updatedAt");
+      CREATE INDEX IF NOT EXISTS "sources_updatedAt_id_idx" ON "sources"("updatedAt", "id");
+      CREATE INDEX IF NOT EXISTS "source_groups_updatedAt_id_idx" ON "source_groups"("updatedAt", "id");
     `,
   });
 

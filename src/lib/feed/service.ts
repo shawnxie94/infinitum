@@ -1,3 +1,5 @@
+import { cache } from "react";
+
 import { DEFAULT_FEED_CACHE_TTL_MS, FEED_FILTER_OPTIONS_CACHE_TTL_MS, FEED_LIST_CACHE_TTL_MS, FEED_STATUS_CACHE_TTL_MS } from "@/config/constants";
 import {
   getLatestFeedItemUpdate,
@@ -16,6 +18,34 @@ const NEWS_SITEMAP_CACHE_TTL_MS = DEFAULT_FEED_CACHE_TTL_MS;
 type FeedPaginationInput = Parameters<typeof listFeedItems>[1];
 
 const ROLLING_RANGE_CACHE_KEYS = new Set(["3d", "7d", "1m", "1y"]);
+
+type FeedVersionProbes = {
+  latestRun: Awaited<ReturnType<typeof getLatestFetchRun>>;
+  latestItemUpdate: Awaited<ReturnType<typeof getLatestFeedItemUpdate>>;
+};
+
+let inFlightFeedVersionProbes: Promise<FeedVersionProbes> | null = null;
+
+async function loadFeedVersionProbes(): Promise<FeedVersionProbes> {
+  if (inFlightFeedVersionProbes) {
+    return inFlightFeedVersionProbes;
+  }
+
+  const probesPromise = Promise.all([getLatestFetchRun(), getLatestFeedItemUpdate()])
+    .then(([latestRun, latestItemUpdate]) => ({ latestRun, latestItemUpdate }))
+    .finally(() => {
+      if (inFlightFeedVersionProbes === probesPromise) {
+        inFlightFeedVersionProbes = null;
+      }
+    });
+
+  inFlightFeedVersionProbes = probesPromise;
+  return probesPromise;
+}
+
+// React cache 保证同一次服务端渲染请求内跨组件调用复用；
+// in-flight 复用则覆盖同一事件循环内的并发调用（如路由处理器/并行 Promise）。
+const getRequestFeedVersionProbes = cache(loadFeedVersionProbes);
 
 function serializeCreatedRangeStart(filters: FeedFiltersInput & { isCustomRange?: boolean }) {
   if (!filters.isCustomRange && ROLLING_RANGE_CACHE_KEYS.has(filters.range)) {
@@ -76,7 +106,7 @@ function serializeFeedSourceConfigCacheVersion(
 }
 
 export async function getCachedFeedItems(filters: FeedFiltersInput, pagination: FeedPaginationInput) {
-  const [latestRun, latestItemUpdate] = await Promise.all([getLatestFetchRun(), getLatestFeedItemUpdate()]);
+  const { latestRun, latestItemUpdate } = await getRequestFeedVersionProbes();
   const cacheVersion = `${serializeFetchRunCacheVersion(latestRun)}:${serializeFeedDataCacheVersion(latestItemUpdate)}`;
 
   return withFeedCache(
@@ -108,7 +138,7 @@ export async function getCachedFeedFilterOptions() {
 }
 
 export async function getCachedLatestFetchRunSnapshot() {
-  const [latestRun, latestItemUpdate] = await Promise.all([getLatestFetchRun(), getLatestFeedItemUpdate()]);
+  const { latestRun, latestItemUpdate } = await getRequestFeedVersionProbes();
   const cacheVersion = `${serializeFetchRunCacheVersion(latestRun)}:${serializeFeedDataCacheVersion(latestItemUpdate)}`;
 
   return withFeedCache(

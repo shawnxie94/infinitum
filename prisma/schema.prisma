@@ -172,6 +172,7 @@ model Source {
 
   @@index([groupId, name])
   @@index([enabled, healthStatus])
+  @@index([updatedAt, id])
   @@map("sources")
 }
 
@@ -240,6 +241,7 @@ model Item {
   @@index([publishedAtKnown, publishedAt])
   @@index([publishedAtKnown, createdAt])
   @@index([status, moderationStatus, updatedAt])
+  @@index([status, updatedAt, id])
   @@index([clusterId, publishedAt])
   @@index([clusterId, status, moderationStatus, updatedAt])
   @@index([qualityScore, publishedAt])
@@ -876,6 +878,7 @@ model SourceGroup {
   dominantClusters ContentCluster[]
 
   @@index([sortOrder, name])
+  @@index([updatedAt, id])
   @@map("source_groups")
 }
 
