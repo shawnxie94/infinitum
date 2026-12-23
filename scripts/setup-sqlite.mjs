@@ -117,6 +117,19 @@ function applyRuntimeSqliteObjects() {
     });
   }
 
+  // 新索引补建后旧的 sqlite_stat1 不含其条目，SQLite 规划器会退回 TEMP B-TREE
+  // 排序；按索引统计缺失触发 ANALYZE，只刷新统计元数据，不改业务数据。
+  for (const [tableName, indexName] of [
+    ["sources", "sources_updatedAt_id_idx"],
+    ["source_groups", "source_groups_updatedAt_id_idx"],
+  ]) {
+    if (tableExists(tableName) && !indexStatsExist(indexName)) {
+      runSqlite([dbPath], {
+        input: `ANALYZE "${tableName}";\n`,
+      });
+    }
+  }
+
   if (!tableExists("items_fts")) {
     runSqlite([dbPath], {
       input: `

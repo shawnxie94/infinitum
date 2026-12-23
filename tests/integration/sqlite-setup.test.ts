@@ -126,6 +126,79 @@ describe("sqlite setup", () => {
     }
   }, 30_000);
 
+  it("refreshes sources and source_groups statistics after index upgrade so probes avoid temp B-tree sorts", () => {
+    const tempDir = mkdtempSync(path.join(os.tmpdir(), "infinitum-sqlite-probe-stat1-"));
+    const dbPath = path.join(tempDir, "probe-stat1.db");
+    tempDirs.push(tempDir);
+
+    execFileSync("node", ["scripts/setup-sqlite.mjs", dbPath, "--reset"], {
+      cwd: process.cwd(),
+      encoding: "utf8",
+    });
+
+    // 模拟升级前旧卷：新增探针索引尚不存在，但 sqlite_stat1 已有旧索引统计。
+    runSqlite(
+      dbPath,
+      `
+      DROP INDEX "items_status_updatedAt_id_idx";
+      DROP INDEX "sources_updatedAt_id_idx";
+      DROP INDEX "source_groups_updatedAt_id_idx";
+      INSERT INTO "sources" ("id", "name", "rssUrl", "siteUrl", "enabled", "createdAt", "updatedAt") VALUES
+        ('stat1-source-1', 'Stat1 Source 1', 'https://stat1-1.example.com/feed.xml', 'https://stat1-1.example.com', 1, CURRENT_TIMESTAMP, '2026-01-01T00:00:00.000Z'),
+        ('stat1-source-2', 'Stat1 Source 2', 'https://stat1-2.example.com/feed.xml', 'https://stat1-2.example.com', 1, CURRENT_TIMESTAMP, '2026-01-02T00:00:00.000Z'),
+        ('stat1-source-3', 'Stat1 Source 3', 'https://stat1-3.example.com/feed.xml', 'https://stat1-3.example.com', 1, CURRENT_TIMESTAMP, '2026-01-03T00:00:00.000Z');
+      INSERT INTO "source_groups" ("id", "name", "color", "sortOrder", "createdAt", "updatedAt") VALUES
+        ('stat1-group-1', 'Stat1 Group 1', '', 0, CURRENT_TIMESTAMP, '2026-01-01T00:00:00.000Z'),
+        ('stat1-group-2', 'Stat1 Group 2', '', 0, CURRENT_TIMESTAMP, '2026-01-02T00:00:00.000Z'),
+        ('stat1-group-3', 'Stat1 Group 3', '', 0, CURRENT_TIMESTAMP, '2026-01-03T00:00:00.000Z');
+      ANALYZE "sources";
+      ANALYZE "source_groups";
+      `,
+    );
+
+    const sourceProbeSql =
+      `EXPLAIN QUERY PLAN SELECT "id", "updatedAt" FROM "sources" ORDER BY "updatedAt" DESC, "id" DESC LIMIT 1;`;
+    const sourceGroupProbeSql =
+      `EXPLAIN QUERY PLAN SELECT "id", "updatedAt" FROM "source_groups" ORDER BY "updatedAt" DESC, "id" DESC LIMIT 1;`;
+    const itemProbeSql =
+      `EXPLAIN QUERY PLAN SELECT "id", "updatedAt" FROM "items" WHERE "status" = 'processed' AND "moderationStatus" IN ('allowed', 'restored') AND "sourceId" IN (SELECT "id" FROM "sources" WHERE "enabled" = 1) ORDER BY "updatedAt" DESC, "id" DESC LIMIT 1;`;
+
+    // 升级前：统计里没有新索引，规划器退回 TEMP B-TREE（复现生产现象）。
+    expect(runSqlite(dbPath, sourceProbeSql)).toContain("TEMP B-TREE");
+    expect(runSqlite(dbPath, sourceGroupProbeSql)).toContain("TEMP B-TREE");
+
+    const businessRowsSql = `
+      SELECT 'source|' || "id" || '|' || "name" || '|' || "rssUrl" || '|' || "updatedAt" FROM "sources" WHERE "id" LIKE 'stat1-source-%' ORDER BY "id";
+      SELECT 'group|' || "id" || '|' || "name" || '|' || "updatedAt" FROM "source_groups" WHERE "id" LIKE 'stat1-group-%' ORDER BY "id";
+    `;
+    const businessRowsBefore = runSqlite(dbPath, businessRowsSql);
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      execFileSync("node", ["scripts/setup-sqlite.mjs", dbPath], {
+        cwd: process.cwd(),
+        encoding: "utf8",
+      });
+
+      expect(
+        runSqlite(dbPath, `SELECT COUNT(*) FROM "sqlite_stat1" WHERE "idx" IN ('sources_updatedAt_id_idx', 'source_groups_updatedAt_id_idx')`),
+      ).toBe("2");
+      expect(
+        runSqlite(dbPath, `SELECT COUNT(*) FROM "sqlite_stat1" WHERE "tbl" = 'sources' AND "idx" = 'sources_updatedAt_id_idx' AND "stat" LIKE '3 %'`),
+      ).toBe("1");
+      expect(
+        runSqlite(dbPath, `SELECT COUNT(*) FROM "sqlite_stat1" WHERE "tbl" = 'source_groups' AND "idx" = 'source_groups_updatedAt_id_idx' AND "stat" LIKE '3 %'`),
+      ).toBe("1");
+      expect(runSqlite(dbPath, sourceProbeSql)).toContain("sources_updatedAt_id_idx");
+      expect(runSqlite(dbPath, sourceProbeSql)).not.toContain("TEMP B-TREE");
+      expect(runSqlite(dbPath, sourceGroupProbeSql)).toContain("source_groups_updatedAt_id_idx");
+      expect(runSqlite(dbPath, sourceGroupProbeSql)).not.toContain("TEMP B-TREE");
+      expect(runSqlite(dbPath, itemProbeSql)).toContain("items_status_updatedAt_id_idx");
+      expect(runSqlite(dbPath, itemProbeSql)).not.toContain("TEMP B-TREE");
+      // 只刷新统计元数据，不改动业务行。
+      expect(runSqlite(dbPath, businessRowsSql)).toBe(businessRowsBefore);
+    }
+  }, 30_000);
+
   it("migrates legacy ISO and Prisma epoch-millisecond dates once, preserving legacy values", () => {
     const tempDir = mkdtempSync(path.join(os.tmpdir(), "infinitum-sqlite-window-upgrade-"));
     const dbPath = path.join(tempDir, "legacy-window.db");
