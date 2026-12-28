@@ -497,10 +497,10 @@ describe("日报质量", () => {
   });
 
   it.each([
-    [[1, 3], [6, 10], "hot=1&citation=not_cited", /热点未选\s*2/, "没有待复核的候选"],
-    [[2, 2], [6, 10], "top=1&citation=not_cited", /前十未选\s*4/, "没有待复核的候选"],
-    [null, null, "page=1&pageSize=10", /^热点未选$/, "没有匹配的候选"],
-  ] as const)("opens the latest published day with evidence-based filtering %j", async (hot, top, expected, pill, empty) => {
+    [[1, 3], [6, 10], "hot=1&citation=not_cited", "热点未选 · 2 条", "没有待复核的候选"],
+    [[2, 2], [6, 10], "top=1&citation=not_cited", "前十未选 · 4 条", "没有待复核的候选"],
+    [null, null, "page=1&pageSize=10", "全部候选", "没有匹配的候选"],
+  ] as const)("opens the latest published day with evidence-based filtering %j", async (hot, top, expected, scope, empty) => {
     searchParamsState.value = "tab=monitoring&section=quality";
     const fetchMock = vi.fn(async (url: string) => {
       const view = new URL(url, "http://localhost").searchParams.get("view");
@@ -518,7 +518,10 @@ describe("日报质量", () => {
     expect(request).toContain("date=2026-08-01&id=legacy%3Aold");
     expect(request.endsWith(expected)).toBe(true);
     expect(screen.getByLabelText("日报日期")).toHaveValue("2026-08-01");
-    expect(screen.getByRole("button", { name: pill })).toBeInTheDocument();
+    expect(screen.getByLabelText("候选范围")).toHaveDisplayValue(scope);
+    // The default list carries no search box or hidden filters.
+    expect(screen.queryByLabelText("搜索候选标题")).toBeNull();
+    expect(screen.queryByRole("button", { name: "清除筛选" })).toBeNull();
     expect(await screen.findByText(empty)).toBeInTheDocument();
     // Only an emptied review scope offers the way back to the full list; never a guessed cause.
     expect(!!screen.queryByRole("button", { name: "查看全部" })).toBe(!!hot);
@@ -561,7 +564,7 @@ describe("日报质量", () => {
     const date = "2026-08-01";
     const data = { date, id: "legacy:old", effective: true, totals: { breakdown: [] }, metadata: {} };
     const fetchMock = vi.fn(async () => Response.json({
-      items: [{ title: "长标题新闻", ordinal: 11, stage: "retained", citation: "unknown",
+      items: [{ title: "长标题新闻", ordinal: 11, number: 8, snapshotRank: 8, relevance: 92, stage: "retained", citation: "unknown",
         evidence: { history: { matches: [] }, final: [], sources: [] } }],
       total: 11, page: 2, pageSize: 10,
     }));
@@ -572,7 +575,12 @@ describe("日报质量", () => {
     const news = await screen.findByRole("button", { name: /长标题新闻/ });
     news.focus();
     await userEvent.keyboard("{Enter}");
-    expect(screen.getByRole("dialog", { name: "长标题新闻" })).toHaveTextContent("保留 · 引用未知");
+    const dialog = screen.getByRole("dialog", { name: "长标题新闻" });
+    expect(dialog).toHaveTextContent("保留 · 引用未知");
+    expect(news).not.toHaveTextContent("92");
+    expect(dialog).not.toHaveTextContent("快照第 8 位");
+    await userEvent.click(screen.getByRole("button", { name: "编号与名次" }));
+    expect(dialog).toHaveTextContent("编号 8 · 快照第 8 位");
     if (cross) expect(screen.getByText("未留存历史事实")).toBeInTheDocument();
     expect(document.body.style.overflow).toBe("hidden");
     await userEvent.keyboard("{Escape}");
@@ -580,6 +588,23 @@ describe("日报质量", () => {
     expect(document.body.style.overflow).not.toBe("hidden");
     expect(go).not.toHaveBeenCalled();
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["filter=plan_unselected&q=%E6%A8%A1%E5%9E%8B", "2", { filter: null, q: null }],
+    ["filter=all&sort=relevance", "1", { filter: "all", sort: null }],
+  ] as const)("shows active filters and clears them in one step (%s)", async (search, count, cleared) => {
+    const { Candidates } = await import("@/components/admin/daily-quality/candidates");
+    const data = { date: "2026-08-01", id: "legacy:old", effective: true,
+      totals: { hot: [1, 3], top: [6, 10], breakdown: [], referencesKnown: true }, metadata: {} };
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ items: [], total: 0, page: 1, pageSize: 10 })));
+    const go = vi.fn();
+    render(<Candidates data={data as unknown as import("@/lib/daily-report/quality-query").QualityDay}
+      params={new URLSearchParams(search)} go={go} cross={false} />);
+    expect(screen.getByRole("button", { name: "筛选" + count })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByLabelText("搜索候选标题")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "清除筛选" }));
+    expect(go).toHaveBeenLastCalledWith(expect.objectContaining({ ...cleared, page: null, number: null }));
   });
 
   it.each([[true, "保留未引用"], [false, "保留 · 引用未知"]] as const)(

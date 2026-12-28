@@ -57,29 +57,23 @@
   margin-left: 6px;
   font-weight: 600;
 }
-.search {
+.scope {
+  width: 200px;
+  max-width: 100%;
+}
+.tools {
   display: flex;
   align-items: center;
-  gap: 6px;
-  flex: 0 1 280px;
-  min-width: 0;
+  gap: 4px;
+  margin-left: auto;
 }
-.search form {
-  flex: 1;
-  min-width: 0;
-}
-.root .filterToggle {
-  height: 36px;
-  width: 36px;
-  border-color: var(--control-line);
-}
-.root .filterToggle[aria-expanded="true"] {
+.root .toggled {
   background: var(--accent-soft);
   color: var(--accent-strong);
 }
 .filters {
   display: grid;
-  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 0.7fr) auto;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 0.6fr) minmax(0, 1fr) minmax(0, 1fr);
   gap: 8px;
   align-items: center;
   padding: 12px;
@@ -123,13 +117,10 @@
 .listHead,
 .root .news {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 88px 112px;
+  grid-template-columns: minmax(0, 1fr) 112px;
   gap: 16px;
   align-items: center;
   padding: 12px 16px;
-}
-.root [data-cross="true"] :is(.listHead, .news) {
-  grid-template-columns: minmax(0, 1fr) 128px 112px;
 }
 .listHead {
   background: var(--bg-muted);
@@ -157,16 +148,22 @@
   color: var(--accent);
 }
 .meta {
+  display: block;
   color: var(--muted);
-  font-size: 13px;
+  font-size: 12px;
+  font-weight: 400;
 }
-.metaLabel {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
+.disclosure {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+.disclosure:hover {
+  color: var(--foreground);
+}
+.ranks {
+  flex-basis: 100%;
 }
 
 /* Dialogs */
@@ -522,32 +519,19 @@
   .tabs > button {
     flex: 1;
   }
-  .search {
-    flex-basis: 100%;
-  }
   .filters {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .filters > :first-child {
+    grid-column: 1 / -1;
   }
   .listHead {
     display: none;
   }
-  .root .news,
-  .root [data-cross="true"] .news {
-    grid-template-columns: auto minmax(0, 1fr);
-    gap: 6px 10px;
+  .root .news {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
     padding: 12px 4px;
-  }
-  .news > .title {
-    grid-column: 1 / -1;
-  }
-  .news > .meta {
-    order: 2;
-  }
-  .root .metaLabel {
-    position: static;
-    width: auto;
-    height: auto;
-    clip-path: none;
   }
   .range {
     width: 112px;

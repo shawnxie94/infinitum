@@ -1,10 +1,10 @@
+import { useState } from "react";
 import type { QualityCandidates, QualityDay } from "@/lib/daily-report/quality-query";
 import { StatusTag } from "@/components/ui/status-tag";
 import { EmptyState } from "@/components/ui/empty-state";
-import { SelectableButton } from "@/components/ui/selectable-button";
 import { SelectNative } from "@/components/ui/select-native";
 import { TextInput } from "@/components/ui/text-input";
-import { IconButton } from "@/components/ui/icon-button";
+import { ChevronIcon } from "@/components/ui/chevron-icon";
 import { IconFilter } from "@/components/ui/icons";
 import { Button } from "@/components/ui/button";
 import { Fact, Inspector, label, stages, stageName, shortDate, Pager, Query, type Navigation } from "./shared";
@@ -51,8 +51,9 @@ export function Candidates({ data, params, go, cross }: Navigation & { data: Qua
   const q = params.get("q") || "";
   const number = params.get("number") || "";
   const sort = params.get("sort") || "";
-  const refined = !!(number || sort || !quick.includes(filter) || (cross && filter !== "all"));
-  const expanded = params.get("search") === "1" || (!params.has("search") && refined);
+  // Anything beyond the review scope counts as a filter the reader must be able to see and clear.
+  const active = [q, number, sort, quick.includes(filter) ? "" : filter].filter(Boolean).length;
+  const expanded = params.get("search") === "1" || (!params.has("search") && active > 0);
   const query = new URLSearchParams({
     view: cross ? "crossDay" : "candidates",
     date: data.date,
@@ -64,87 +65,88 @@ export function Candidates({ data, params, go, cross }: Navigation & { data: Qua
     ...(sort && { sort }),
     ...(filter !== "all" && (filters[filter]?.[1] ?? { stage: filter })),
   });
-  const miss = { hotMiss: hot && hot[1] - hot[0], topMiss: top && top[1] - top[0] };
-  const m = data.metadata;
-  const windowDays =
-    m.historyScope === "published_subset" ? 7 : m.historyScope === "generation" ? m.config?.recentTopicLookbackDays : null;
+  const miss: Record<string, number | null> = { hotMiss: hot && hot[1] - hot[0], topMiss: top && top[1] - top[0] };
+  const filterName = (k: string) => filters[k]?.[0] ?? stageName(k, data.totals.referencesKnown);
+  const scope = (k: string) => (k === "all" ? "全部候选" : filterName(k) + (miss[k] == null ? "" : ` · ${miss[k]} 条`));
   return (
     <div id="candidate-list" data-cross={cross} className="scroll-mt-20">
       <div className={s.toolbar}>
-        {cross ? (
-          <span className={s.muted}>{windowDays == null ? "历史窗口未知" : `回看 ${windowDays} 天`}</span>
-        ) : (
-          <div className={s.pills} role="group" aria-label="候选范围">
-            {quick.map((k) => (
-              <SelectableButton
-                key={k}
-                variant="pill"
-                active={filter === k}
-                aria-pressed={filter === k}
-                className="!px-3 !py-1.5"
-                onClick={() => go({ filter: k, ...clear })}
-              >
-                {k === "all" ? "全部" : filters[k][0]}
-                {k !== "all" && miss[k as keyof typeof miss] != null && (
-                  <b className={s.count}>{miss[k as keyof typeof miss]}</b>
-                )}
-              </SelectableButton>
-            ))}
+        {!cross && (
+          <div className={s.scope}>
+            <SelectNative
+              aria-label="候选范围"
+              value={filter}
+              onChange={(value) => go({ filter: value, ...clear })}
+              options={[
+                ...quick.map((k) => ({ value: k, label: scope(k) })),
+                ...(quick.includes(filter) ? [] : [{ value: filter, label: filterName(filter) }]),
+              ]}
+            />
           </div>
         )}
-        <div className={s.search}>
-          <form
-            role="search"
-            key={q}
-            onSubmit={(e) => {
-              e.preventDefault();
-              const value = String(new FormData(e.currentTarget).get("q") ?? "").trim();
-              go({ filter, q: value, page: null });
-            }}
-          >
-            <TextInput
-              name="q"
-              type="search"
-              enterKeyHint="search"
-              aria-label="搜索候选标题"
-              placeholder="搜索标题"
-              maxLength={120}
-              defaultValue={q}
-              onChange={(e) => {
-                if (!e.target.value && q) go({ filter, q: null, page: null });
-              }}
-            />
-          </form>
-          <IconButton
-            variant="secondary"
-            title="筛选"
-            aria-label="筛选"
+        <div className={s.tools}>
+          {active > 0 && (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => go({ filter: cross || !quick.includes(filter) ? null : filter, ...clear })}
+            >
+              清除筛选
+            </Button>
+          )}
+          <Button
+            size="sm"
             aria-expanded={expanded}
-            className={s.filterToggle}
+            className={expanded ? s.toggled : undefined}
             onClick={() => go({ search: expanded ? "0" : "1" })}
           >
-            <IconFilter />
-          </IconButton>
+            <IconFilter className="mr-1.5" />
+            筛选
+            {active > 0 && <b className={s.count}>{active}</b>}
+          </Button>
         </div>
       </div>
       {expanded && (
         <form
           className={s.filters}
-          key={number}
+          key={q + "|" + number}
           onSubmit={(e) => {
             e.preventDefault();
-            go({ filter, number: String(new FormData(e.currentTarget).get("number") ?? ""), page: null });
+            const f = new FormData(e.currentTarget);
+            go({ filter, q: String(f.get("q") ?? "").trim(), number: String(f.get("number") ?? ""), page: null });
           }}
         >
-          <SelectNative
-            aria-label="候选筛选"
-            value={filter}
+          <TextInput
+            name="q"
+            type="search"
             compact
-            onChange={(value) => go({ filter: value, page: null })}
+            enterKeyHint="search"
+            aria-label="搜索候选标题"
+            placeholder="搜索标题"
+            maxLength={120}
+            defaultValue={q}
+          />
+          <TextInput
+            name="number"
+            type="number"
+            compact
+            min="1"
+            max="2147483647"
+            aria-label="候选编号"
+            placeholder="编号"
+            defaultValue={number}
+          />
+          <SelectNative
+            aria-label="候选去向"
+            value={quick.includes(filter) ? "" : filter}
+            compact
+            onChange={(value) => go({ filter: value || null, page: null })}
             options={[
-              { value: "all", label: "全部去向" },
-              ...Object.entries(filters).map(([value, [text]]) => ({ value, label: text })),
-              ...Object.keys(stages).map((k) => ({ value: k, label: stageName(k, data.totals.referencesKnown) })),
+              { value: "", label: "不限去向" },
+              ...Object.keys(filters)
+                .filter((k) => !quick.includes(k))
+                .map((value) => ({ value, label: filterName(value) })),
+              ...Object.keys(stages).map((value) => ({ value, label: filterName(value) })),
             ]}
           />
           <SelectNative
@@ -157,19 +159,7 @@ export function Candidates({ data, params, go, cross }: Navigation & { data: Qua
               { value: "relevance", label: "相关分降序" },
             ]}
           />
-          <TextInput
-            name="number"
-            type="number"
-            compact
-            min="1"
-            max="2147483647"
-            aria-label="候选编号"
-            placeholder="编号"
-            defaultValue={number}
-          />
-          <Button size="sm" variant="ghost" onClick={() => go({ filter: cross ? null : "all", ...clear })}>
-            重置
-          </Button>
+          <button type="submit" hidden />
         </form>
       )}
       <Query<QualityCandidates | { missing: true }> query={query.toString()}>
@@ -205,7 +195,6 @@ export function Candidates({ data, params, go, cross }: Navigation & { data: Qua
                 <div className={s.list}>
                   <div className={s.listHead} aria-hidden="true">
                     <span>新闻</span>
-                    <span>{cross ? "上次出现" : "相关分"}</span>
                     <span>去向</span>
                   </div>
                   {result.items.map((row) => {
@@ -217,13 +206,15 @@ export function Candidates({ data, params, go, cross }: Navigation & { data: Qua
                         className={s.news}
                         trigger={
                           <>
-                            <span className={s.title}>{row.title}</span>
-                            <span className={s.meta}>
-                              {r
-                                ? r.date
-                                  ? `${shortDate(r.date, data.date)}${r.by ? " · " + r.by : ""}`
-                                  : label(row.evidence.assessment?.historyDecision)
-                                : <><span className={s.metaLabel}>相关分 </span>{row.relevance ?? "—"}</>}
+                            <span className={s.title}>
+                              {row.title}
+                              {r && (
+                                <small className={s.meta}>
+                                  {r.date
+                                    ? `上次 ${shortDate(r.date, data.date)}${r.by ? " · " + r.by : ""}`
+                                    : label(row.evidence.assessment?.historyDecision)}
+                                </small>
+                              )}
                             </span>
                             <span>
                               <StatusTag tone={tone(row)}>{stageName(row.stage, row.citation !== "unknown")}</StatusTag>
@@ -270,8 +261,15 @@ function Evidence({ row, data, cross }: { row: Row; data: QualityDay; cross: boo
   const today = e.summary || eventFacts;
   const previous = facts(last);
   const a = e.assessment;
+  const [more, setMore] = useState(false);
+  const m = data.metadata;
+  const windowDays =
+    m.historyScope === "published_subset" ? 7 : m.historyScope === "generation" ? m.config?.recentTopicLookbackDays : null;
+  // Debugging aids; shown only on request.
   const ranks = [
     row.number != null && `编号 ${row.number}`,
+    e.final.length > 0 && `正文编号 ${e.final.flatMap((t) => t.sourceIds).join("、")}`,
+    e.nomination && `优先分 ${e.nomination.priority}`,
     row.score != null && `排名分 ${Number(row.score.toFixed(2))}`,
     row.snapshotRank != null && `快照第 ${row.snapshotRank} 位`,
     row.poolRank != null && `入池第 ${row.poolRank} 位`,
@@ -291,14 +289,13 @@ function Evidence({ row, data, cross }: { row: Row; data: QualityDay; cross: boo
         {e.nomination && (
           <Fact name="规划">
             {blockName(e.nomination.block)} · {e.nomination.retained ? "保留" : "裁剪"}
-            <span className={s.muted}>优先分 {e.nomination.priority}</span>
           </Fact>
         )}
         {!!e.final.length && (
           <Fact name="正文">
             {e.final.map((t, i) => (
               <span key={i}>
-                {blockName(t.block)} · 编号 {t.sourceIds.join("、")}
+                {blockName(t.block)}
                 {t.title !== row.title && <span className={s.muted}>{t.title}</span>}
               </span>
             ))}
@@ -320,7 +317,7 @@ function Evidence({ row, data, cross }: { row: Row; data: QualityDay; cross: boo
             </div>
           </div>
           <p className={s.muted}>
-            历史判断 {label(a?.historyDecision)} · 事实增量待复核
+            {windowDays == null ? "历史窗口未知" : `回看 ${windowDays} 天`} · 历史判断 {label(a?.historyDecision)} · 事实增量待复核
             {h.addedEvidenceSources != null &&
               ` · 新增来源 ${h.addedEvidenceSources.length ? h.addedEvidenceSources.join("、") : "无"}`}
           </p>
@@ -376,8 +373,12 @@ function Evidence({ row, data, cross }: { row: Row; data: QualityDay; cross: boo
       </section>
 
       <div className={s.footnote}>
-        <span>{ranks.length ? ranks.join(" · ") : "未留存名次"}</span>
+        <button type="button" className={s.disclosure} aria-expanded={more} onClick={() => setMore(!more)}>
+          编号与名次
+          <ChevronIcon expanded={more} />
+        </button>
         <a href={"/events?" + event}>当日事件速览 ↗</a>
+        {more && <p className={s.ranks}>{ranks.length ? ranks.join(" · ") : "未留存"}</p>}
       </div>
     </div>
   );
