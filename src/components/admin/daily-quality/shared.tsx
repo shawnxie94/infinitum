@@ -1,3 +1,6 @@
+import { createPortal } from "react-dom";
+import { ModalShell } from "@/components/ui/modal-shell";
+import styles from "./quality.module.css";
 import { useEffect, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { PaginationControls } from "@/components/ui/pagination-controls";
@@ -150,5 +153,52 @@ export function Pager({
       onPageChange={(p) => onChange(p, pageSize)}
       onPageSizeChange={(s) => onChange(1, s)}
     />
+  );
+}
+
+export function Inspector({
+  title,
+  trigger,
+  children,
+  className,
+}: {
+  title: string;
+  trigger?: ReactNode;
+  className?: string;
+  children: (close: () => void) => ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const close = () => setOpen(false);
+  return (
+    <>
+      <button
+        type="button"
+        aria-haspopup="dialog"
+        className={className ?? styles.secondary}
+        onClick={(event) => {
+          event.currentTarget.focus({ preventScroll: true });
+          setOpen(true);
+        }}
+      >
+        {trigger ?? title}
+      </button>
+      {open &&
+        createPortal(
+          <div className={styles.root}>
+            <ModalShell
+              isOpen
+              onClose={close}
+              title={title}
+              widthClassName="max-w-3xl"
+              overlayClassName={styles.overlay}
+              panelClassName={styles.panel}
+              bodyClassName={styles.body}
+            >
+              {children(close)}
+            </ModalShell>
+          </div>,
+          document.body,
+        )}
+    </>
   );
 }

@@ -225,18 +225,6 @@
   background: var(--surface);
   text-align: left;
 }
-.root details {
-  border-bottom: 1px solid var(--line);
-  padding: 6px 0;
-  margin-bottom: 6px;
-}
-.root summary,
-.version {
-  padding: 8px 0;
-}
-.root summary small {
-  padding-left: 16px;
-}
 .version {
   display: block;
   width: 100%;
@@ -365,13 +353,12 @@
   }
 }
 
-.root .news {
-  margin: 0;
-  padding: 0;
-  border-bottom: 0;
+.news {
+  width: 100%;
+  text-align: left;
 }
 .newsHead,
-.root .news summary {
+.root .news {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 112px;
   gap: 16px;
@@ -383,26 +370,17 @@
   color: var(--muted);
   font-weight: 600;
 }
-.root [data-cross="true"] :is(.newsHead, .news summary) {
+.root [data-cross="true"] :is(.newsHead, .news) {
   grid-template-columns: minmax(0, 1fr) 146px 112px;
 }
-.news summary > span:last-child {
+.news > span:last-child {
   justify-self: start;
 }
-.news summary > span:first-child:before {
+.news > span:first-child:before {
   content: "›";
   display: inline-block;
   margin-right: 8px;
   color: var(--muted);
-}
-.news[open] summary > span:first-child:before {
-  transform: rotate(90deg);
-}
-.root .news summary::-webkit-details-marker {
-  display: none;
-}
-.root .evidence {
-  padding: 0 16px 12px;
 }
 .root .chart {
   margin: 18px 0;
@@ -414,13 +392,13 @@
   .newsHead {
     display: none;
   }
-  .root .news summary,
-  .root [data-cross="true"] .news summary {
+  .root .news,
+  .root [data-cross="true"] .news {
     grid-template-columns: auto 1fr;
     gap: 6px 10px;
     padding: 14px 0;
   }
-  .news summary > span:first-child {
+  .news > span:first-child {
     grid-column: 1/-1;
   }
   .root .evidence {
@@ -429,5 +407,77 @@
   .root nav button {
     padding-inline: 8px !important;
     flex: 1;
+  }
+}
+
+.root .overlay {
+  z-index: 100;
+}
+.root .panel {
+  display: flex;
+  flex-direction: column;
+  max-height: 88dvh;
+}
+.root .panel > div:first-child {
+  flex-shrink: 0;
+
+  align-items: flex-start;
+}
+.root .panel h3 {
+  max-height: 24dvh;
+  overflow: auto;
+  font-size: 16px;
+  line-height: 1.5;
+}
+.root .panel button[aria-label="关闭"] {
+  width: 36px;
+  min-height: 36px;
+  position: sticky;
+  top: 0;
+}
+.body {
+  padding: 20px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.actions {
+  display: flex;
+  gap: 16px;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+.secondary {
+  padding: 7px 0;
+  color: var(--accent-strong);
+  margin-right: 16px;
+}
+.secondary:hover {
+  text-decoration: underline;
+}
+.root .version {
+  padding: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.root .version[aria-pressed="true"],
+.root button[aria-expanded="true"] {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+.root .metric select {
+  appearance: auto;
+  background-image: none;
+  padding-right: 8px;
+}
+@media (max-width: 640px) {
+  .root .overlay {
+    padding: 0;
+  }
+  .root .panel {
+    height: 100dvh;
+    max-height: 100dvh;
+    border-radius: 0;
+  }
+  .body {
+    padding: 16px;
   }
 }

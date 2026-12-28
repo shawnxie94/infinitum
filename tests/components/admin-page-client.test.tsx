@@ -520,6 +520,32 @@ describe("日报质量", () => {
     expect(screen.getByLabelText("日报日期")).toHaveValue("2026-08-01");
   });
 
+  it.each([false, true])("keeps the selected candidate in place after closing evidence (cross=%s)", async (cross) => {
+    const { Candidates } = await import("@/components/admin/daily-quality/candidates");
+    const date = "2026-08-01";
+    const data = { date, id: "legacy:old", effective: true, totals: { breakdown: [] }, metadata: {} };
+    const fetchMock = vi.fn(async () => Response.json({
+      items: [{ title: "长标题新闻", ordinal: 11, stage: "retained", citation: "unknown",
+        evidence: { history: { matches: [] }, final: [], sources: [] } }],
+      total: 11, page: 2, pageSize: 10,
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    const go = vi.fn();
+    render(<Candidates data={data as unknown as import("@/lib/daily-report/quality-query").QualityDay}
+      params={new URLSearchParams("filter=all&page=2")} go={go} cross={cross} />);
+    const news = await screen.findByRole("button", { name: /长标题新闻/ });
+    news.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(screen.getByRole("dialog", { name: "长标题新闻" })).toHaveTextContent("保留 · 引用未知");
+    if (cross) expect(screen.getByText("未留存历史事实")).toBeInTheDocument();
+    expect(document.body.style.overflow).toBe("hidden");
+    await userEvent.keyboard("{Escape}");
+    expect(news).toHaveFocus();
+    expect(document.body.style.overflow).not.toBe("hidden");
+    expect(go).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it.each([[true, "保留未引用"], [false, "保留 · 引用未知"]] as const)(
     "labels retained candidates according to citation evidence (%s)", async (known, expected) => {
       const { stageName } = await import("@/components/admin/daily-quality/shared");
@@ -548,9 +574,18 @@ describe("日报质量", () => {
     const metric = await screen.findByRole("button", { name: /通过评估 · 建议热点/ });
     await userEvent.click(metric);
     expect(pushState).toHaveBeenCalledWith(null,"",expect.stringContaining("metric=hot"));
+    const details = screen.getByRole("button", { name: "分栏、判重与审核" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await userEvent.click(details);
+    expect(screen.getByRole("dialog")).toHaveAccessibleName("分栏、判重与审核");
     expect(screen.getByText(/评估判重率/)).toHaveTextContent(text);
     expect(screen.getByText("写作重试 未知")).toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    expect(details).toHaveFocus();
+    await userEvent.click(screen.getByRole("button", { name: "运行与用量" }));
     expect(screen.getByText("已刊 Token 用量未知")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "关闭" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
     await userEvent.click(await screen.findByRole("button", { name: /2026-08-01 快照前十/ }));
     expect(pushState).toHaveBeenCalledWith(null, "", expect.stringContaining("view=day&from=2026-08-01&to=2026-08-01&date=2026-08-01"));
   });

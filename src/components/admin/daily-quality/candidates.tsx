@@ -3,7 +3,7 @@ import { StatusTag } from "@/components/ui/status-tag";
 import { EmptyState } from "@/components/ui/empty-state";
 import { SelectableButton } from "@/components/ui/selectable-button";
 import { Button } from "@/components/ui/button";
-import { label, stages, stageName, Pager, Query, type Navigation } from "./shared";
+import { Inspector, label, stages, stageName, Pager, Query, type Navigation } from "./shared";
 import s from "./quality.module.css";
 
 const filters: Record<string, [string, Record<string, string>]> = {
@@ -97,6 +97,7 @@ export function Candidates({ data, params, go, cross }: Navigation & { data: Qua
           ))}
         </div>
         <Button
+          aria-expanded={params.get("search") === "1" || (!params.has("search") && advanced)}
           size="sm"
           onClick={() =>
             go({ search: params.get("search") === "1" || (!params.has("search") && advanced) ? "0" : "1" })
@@ -210,20 +211,26 @@ export function Candidates({ data, params, go, cross }: Navigation & { data: Qua
                           ? "标题匹配"
                           : label(row.evidence.assessment?.historyDecision);
                     return (
-                      <details className={s.news} key={data.id + ":" + row.ordinal}>
-                        <summary className="group hover:bg-[var(--bg-muted)] transition-colors">
-                          <span className="font-medium group-hover:text-[var(--accent)]">{row.title}</span>
-                          {cross && (
-                            <span className="text-xs text-[var(--muted)]">
-                              {last?.date || h.matchedDate || "日期未知"} · {related}
-                            </span>
-                          )}
-                          <StatusTag tone={row.cited ? "success" : "neutral"}>
-                            {stageName(row.stage, row.citation !== "unknown")}
-                          </StatusTag>
-                        </summary>
-                        <Evidence {...{ row, data, cross }} />
-                      </details>
+                      <Inspector
+                        title={row.title}
+                        key={query.toString() + row.ordinal}
+                        className={s.news + " group hover:bg-[var(--bg-muted)] transition-colors"}
+                        trigger={
+                          <>
+                            <span className="font-medium group-hover:text-[var(--accent)]">{row.title}</span>
+                            {cross && (
+                              <span className="text-xs text-[var(--muted)]">
+                                {last?.date || h.matchedDate || "日期未知"} · {related}
+                              </span>
+                            )}
+                            <StatusTag tone={row.cited ? "success" : "neutral"}>
+                              {stageName(row.stage, row.citation !== "unknown")}
+                            </StatusTag>
+                          </>
+                        }
+                      >
+                        {() => <Evidence {...{ row, data, cross }} />}
+                      </Inspector>
                     );
                   })}
                 </div>
@@ -247,99 +254,135 @@ function Evidence({ row, data, cross }: { row: Row; data: QualityDay; cross: boo
   const h = e.history;
   const blockName = (key?: string | null) =>
     data.totals.breakdown.find((b) => b.key === key)?.title || label(key);
-  const links = e.sources ?? [];
-  const today = h.evidence ?? [];
   const event = new URLSearchParams({ date: data.date, ...(e.channelId && { channel: e.channelId }) });
+  const matches = [...h.matches].sort((a, b) => b.date.localeCompare(a.date));
+  const last = matches[0];
+  const previousDate = last?.date || h.matchedDate;
+  const compare = cross || row.crossDay;
+  const sources = new Map<string, Set<string>>();
+  if (e.sourceName) sources.set(e.sourceName, new Set());
+  for (const item of [...(e.sources ?? []), ...(h.evidence ?? [])]) {
+    const titles = sources.get(item.sourceName) ?? new Set<string>();
+    if ("publishedAt" in item && item.publishedAt) titles.add(item.publishedAt);
+    if (item.title !== row.title) titles.add(item.title);
+    if ("summary" in item && item.summary && item.summary !== e.summary) titles.add(item.summary);
+    sources.set(item.sourceName, titles);
+  }
+  const eventFacts = [e.eventSubject, e.eventAction, e.eventObject].filter(Boolean).join(" ");
+  const today = e.summary || eventFacts;
+  const previous = [last?.eventSubject, last?.eventAction, last?.eventObject].filter(Boolean).join(" ");
+  const assessment = e.assessment;
   return (
     <div className={s.evidence}>
-      <div className={cross ? s.compare : ""}>
-        <div>
-          <h3>{data.date} · 当日</h3>
-          <p>{[e.eventDate, e.eventSubject, e.eventAction, e.eventObject].filter(Boolean).join(" ")}</p>
-          <p>
-            {e.sourceName} {e.summary}
-          </p>
-          {today.map((item, i) => (
-            <p key={i}>
-              {item.sourceName} · {item.title}　{item.summary}
+      <div className={s.facts}>
+        <strong>{stageName(row.stage, row.citation !== "unknown")}</strong>
+        {row.stage !== "retained" && <span>{label(row.citation)}</span>}
+        {!compare && <span>{data.date}</span>}
+      </div>
+      {compare ? (
+        <>
+          <div className={s.compare}>
+            <div>
+              <h3>{data.date} · 当日</h3>
+              <p>{today || h.evidence?.[0]?.summary || "未留存事实摘要"}</p>
+            </div>
+            <div>
+              <h3>{previousDate || "日期未知"} · 历史</h3>
+              <p>{previous || last?.title || h.matchedTitle || "未留存历史事实"}</p>
+            </div>
+          </div>
+          <div className={s.facts}>
+            <span>历史判断 {label(assessment?.historyDecision)}</span>
+            <span>事实增量待复核</span>
+          </div>
+          {!last && <p>没有可核对的历史来源行</p>}
+          {last && h.matchedTitle && h.matchedTitle !== last.title && h.matchedTitle !== last.topic && (
+            <p>
+              历史匹配 {h.matchedDate} {h.matchedTitle}
             </p>
-          ))}
-          <p>
-            当日来源 {h.todayDistinct ?? "未知"}　当日条目 {h.todayItems ?? "未知"}
-          </p>
-          <p>正文引用 · {label(row.citation)}</p>
+          )}
+          {matches.map((match, i) => {
+            const by: string[] = match.by.map((k) =>
+              k === "cluster" ? "同簇" : k === "item" ? "同条" : "标题匹配",
+            );
+            if (match.sourceName && h.evidence?.some((v) => v.sourceName === match.sourceName))
+              by.push("同来源");
+            return (
+              <p key={i}>
+                <a href={`/daily/${match.date}`}>{match.date} ↗</a> · 相隔{" "}
+                {(Date.parse(data.date) - Date.parse(match.date)) / 86400000} 天 · {by.join("、")}　
+                {match.sourceName}
+                {match.eventDate && <span>　事件日期 {match.eventDate}</span>}
+                {i > 0 && (
+                  <span>
+                    　{[match.eventSubject, match.eventAction, match.eventObject].filter(Boolean).join(" ")}
+                  </span>
+                )}
+                {match.title !== row.title && (i > 0 || previous) && <span>　{match.title}</span>}
+                {match.topic !== row.title && match.topic !== match.title && <span>　{match.topic}</span>}
+              </p>
+            );
+          })}
+        </>
+      ) : (
+        today && <p>{today}</p>
+      )}
+      {!!e.final.length && (
+        <section>
+          <h2>正文引用</h2>
           {e.final.map((t, i) => (
             <p key={i}>
-              {blockName(t.block)} · {t.title}　编号 {t.sourceIds.join("、")}
+              {blockName(t.block)} · 编号 {t.sourceIds.join("、")} {t.title !== row.title && t.title}
             </p>
           ))}
-          {links.map((l, i) => (
-            <p key={i}>
-              {l.sourceName} · {l.title}
-            </p>
-          ))}
-          <a href={"/events?" + event}>当日事件速览 ↗</a>
-        </div>
-        {(cross || row.crossDay) && (
-          <div>
-            <h3>历史对照 · {label(e.assessment?.historyDecision)}</h3>
-            {(h.matchedTitle || h.matchedDate) && (
-              <p>
-                {h.matchedDate} {h.matchedTitle}
-              </p>
-            )}
-            {!h.matches.length && <p>没有可核对的历史来源行</p>}
-            {h.matches.map((match, i) => {
-              const gap = (Date.parse(data.date) - Date.parse(match.date)) / 86400000;
-              const by: string[] = match.by.map((k) =>
-                k === "cluster" ? "同簇" : k === "item" ? "同条" : "标题匹配",
-              );
-              if (match.sourceName && today.some((v) => v.sourceName === match.sourceName)) by.push("同来源");
-              return (
-                <div key={i}>
-                  <a href={`/daily/${match.date}`}>{match.date} ↗</a> · 相隔 {gap} 天
-                  <p>
-                    {by.join(" · ")}　{match.sourceName}
-                  </p>
-                  <p>
-                    {match.topic}　{match.title}
-                  </p>
-                  <p>
-                    {[match.eventDate, match.eventSubject, match.eventAction, match.eventObject]
-                      .filter(Boolean)
-                      .join(" ")}
-                  </p>
-                </div>
-              );
-            })}
-            <p>
+        </section>
+      )}
+      <section>
+        <h2>来源证据</h2>
+        {eventFacts && eventFacts !== today && eventFacts !== row.title && <p>{eventFacts}</p>}
+        <p className={s.facts}>
+          {e.eventDate && <span>事件日期 {e.eventDate}</span>}
+          <span>当日来源 {h.todayDistinct ?? "未知"}</span>
+          <span>当日条目 {h.todayItems ?? "未知"}</span>
+          {compare && (
+            <span>
               样本新增来源{" "}
               {h.addedEvidenceSources == null
                 ? "未知"
                 : h.addedEvidenceSources.length + " " + h.addedEvidenceSources.join("、")}
-            </p>
-            <p>事实增量 · 待复核</p>
-          </div>
-        )}
-      </div>
-      <p className={s.facts}>
-        <span>候选编号 {row.number ?? "未编号"}</span>
-        <span>相关分 {row.relevance ?? "未知"}</span>
-        <span>排名分 {row.score == null ? "未知" : Number(row.score.toFixed(2))}</span>
-      </p>
-      <p className={s.facts}>
-        <span>入池前顺序 {row.poolRank ?? "未知"}</span>
-        <span>池内频道名次 {e.channelRank ?? "未知"}</span>
-        <span>快照位置 {row.snapshotRank ?? "未知"}</span>
-        <span>建议栏目 {blockName(row.suggested)}</span>
-      </p>
-      {e.nomination && (
-        <p className={s.facts}>
-          <span>规划 · {blockName(e.nomination.block)}</span>
-          <span>优先分 {e.nomination.priority}</span>
-          <span>{e.nomination.retained ? "主题保留" : "主题裁剪"}</span>
+            </span>
+          )}
         </p>
-      )}
+        {[...sources].map(([name, titles]) => (
+          <p key={name}>
+            {name}
+            {titles.size > 0 && " · " + [...titles].join("、")}
+          </p>
+        ))}
+        {!sources.size && <p>{e.sourceName || "未留存来源"}</p>}
+        <a href={"/events?" + event}>当日事件速览 ↗</a>
+      </section>
+      <section>
+        <h2>评分与名次</h2>
+        <p className={s.facts}>
+          <span>候选编号 {row.number ?? "未编号"}</span>
+          <span>相关分 {row.relevance ?? "未知"}</span>
+          <span>排名分 {row.score == null ? "未知" : Number(row.score.toFixed(2))}</span>
+        </p>
+        <p className={s.facts}>
+          <span>入池前顺序 {row.poolRank ?? "未知"}</span>
+          <span>池内频道名次 {e.channelRank ?? "未知"}</span>
+          <span>快照位置 {row.snapshotRank ?? "未知"}</span>
+          <span>建议栏目 {blockName(row.suggested)}</span>
+        </p>
+        {e.nomination && (
+          <p className={s.facts}>
+            <span>规划 · {blockName(e.nomination.block)}</span>
+            <span>优先分 {e.nomination.priority}</span>
+            <span>{e.nomination.retained ? "主题保留" : "主题裁剪"}</span>
+          </p>
+        )}
+      </section>
     </div>
   );
 }
