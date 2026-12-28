@@ -6,12 +6,8 @@
   overflow-wrap: anywhere;
   scroll-margin-top: 5rem;
 }
-.root h1 {
-  font-size: 21px;
-  font-weight: 650;
-}
-.root h2 {
-  font-size: 16px;
+.root section h2 {
+  font-size: 14px;
   font-weight: 600;
   margin: 8px 0;
 }
@@ -35,17 +31,8 @@
 }
 .root nav {
   display: flex;
-  gap: 22px;
   border-bottom: 1px solid var(--line);
-  margin: 10px 0 18px;
-}
-.root nav button {
-  border-bottom: 2px solid transparent;
-  padding: 9px 0;
-}
-.root nav [aria-current] {
-  border-color: var(--accent);
-  font-weight: 600;
+  margin: 16px 0 20px;
 }
 .root :is(button, summary) {
   cursor: pointer;
@@ -97,7 +84,7 @@
 .root input[type="number"] {
   width: 80px;
 }
-.root [aria-pressed="true"] {
+.group [aria-pressed="true"] {
   background: var(--accent-soft);
   color: var(--accent-strong);
   border-color: var(--accent);
@@ -313,9 +300,7 @@
   .compare {
     grid-template-columns: 1fr;
   }
-  .root nav {
-    gap: 14px;
-  }
+
   .root button,
   .root select,
   .root input {
@@ -377,5 +362,72 @@
     display: block;
     color: var(--text-2);
     font-size: 12px;
+  }
+}
+
+.root .news {
+  margin: 0;
+  padding: 0;
+  border-bottom: 0;
+}
+.newsHead,
+.root .news summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 112px;
+  gap: 16px;
+  align-items: center;
+  padding: 12px 16px;
+}
+.newsHead {
+  background: var(--bg-muted);
+  color: var(--muted);
+  font-weight: 600;
+}
+.root [data-cross="true"] :is(.newsHead, .news summary) {
+  grid-template-columns: minmax(0, 1fr) 146px 112px;
+}
+.news summary > span:last-child {
+  justify-self: start;
+}
+.news summary > span:first-child:before {
+  content: "›";
+  display: inline-block;
+  margin-right: 8px;
+  color: var(--muted);
+}
+.news[open] summary > span:first-child:before {
+  transform: rotate(90deg);
+}
+.root .news summary::-webkit-details-marker {
+  display: none;
+}
+.root .evidence {
+  padding: 0 16px 12px;
+}
+.root .chart {
+  margin: 18px 0;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 14px 6px;
+}
+@media (max-width: 740px) {
+  .newsHead {
+    display: none;
+  }
+  .root .news summary,
+  .root [data-cross="true"] .news summary {
+    grid-template-columns: auto 1fr;
+    gap: 6px 10px;
+    padding: 14px 0;
+  }
+  .news summary > span:first-child {
+    grid-column: 1/-1;
+  }
+  .root .evidence {
+    padding-inline: 0;
+  }
+  .root nav button {
+    padding-inline: 8px !important;
+    flex: 1;
   }
 }

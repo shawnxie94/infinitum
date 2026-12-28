@@ -2,6 +2,8 @@ import { useState } from "react";
 import type { QualityTrend } from "@/lib/daily-report/quality-query";
 import { addEventBriefingDays } from "@/lib/events/date";
 import { getTodayDailyReportDate } from "@/lib/daily-report/date";
+import { SelectNative } from "@/components/ui/select-native";
+import { SelectableButton } from "@/components/ui/selectable-button";
 import { Button } from "@/components/ui/button";
 import { Query, label, duration, percent, ratio, type Navigation } from "./shared";
 import s from "./quality.module.css";
@@ -107,7 +109,7 @@ function Series({
     return metric === "topics" ? String(t.topics ?? "未知") : ratio(t[metric]);
   }
   const selected = focus && dates.includes(focus) ? focus : points.at(-1)?.date;
-  const point = selected ? byDate.get(selected) : undefined;
+
   const timed = points.flatMap((p) => (p.duration == null ? [] : [p.duration]));
   return (
     <>
@@ -118,28 +120,42 @@ function Series({
         <p>所选日期暂无已刊日报</p>
       ) : (
         <>
-          <div className={s.kpis}>
-            {(Object.keys(metrics) as Metric[]).map((key) => {
-              const n = sums[key + "Numerator"],
-                d = sums[key + "Denominator"];
-              const count = knownDays[key === "topics" ? key : key + "Denominator"] ?? 0;
-              return (
-                <button key={key} aria-pressed={metric === key} onClick={() => go({ metric: key })}>
-                  {metrics[key]}
-                  <b>{key === "topics" ? (sums.topics ?? "未知") : d == null ? "未知" : percent(n, d)}</b>
-                  <small>
-                    {d != null && `${n} / ${d} · `}
-                    {count} 期可核
-                  </small>
-                </button>
-              );
-            })}
+          <div className="my-3 sm:hidden">
+            <SelectNative
+              aria-label="趋势指标"
+              value={metric}
+              onChange={(metric) => go({ metric })}
+              options={Object.entries(metrics).map(([value, label]) => ({ value, label }))}
+            />
+          </div>
+          <div className="hidden sm:flex flex-wrap gap-1 my-4">
+            {(Object.keys(metrics) as Metric[]).map((key) => (
+              <SelectableButton
+                key={key}
+                variant="pill"
+                className="!px-2"
+                active={metric === key}
+                aria-pressed={metric === key}
+                onClick={() => go({ metric: key })}
+              >
+                {metrics[key]}
+              </SelectableButton>
+            ))}
           </div>
           <div className={s.row}>
-            <h2>{metrics[metric]}</h2>
-            <span>
-              {selected}　{selected && describe(selected)}
-            </span>
+            <strong>
+              {metric === "topics"
+                ? (sums.topics ?? "未知")
+                : sums[metric + "Denominator"] == null
+                  ? "未知"
+                  : ratio([sums[metric + "Numerator"], sums[metric + "Denominator"]])}{" "}
+              · {knownDays[metric === "topics" ? metric : metric + "Denominator"] ?? 0} 期可核
+            </strong>
+            {selected && (
+              <Button size="sm" onClick={() => open(selected)}>
+                查看 {selected.slice(5)} →
+              </Button>
+            )}
           </div>
           <div className={s.chart} data-week={dates.length <= 7} aria-label={metrics[metric]}>
             {dates.map((date) => {
@@ -177,85 +193,76 @@ function Series({
               );
             })}
           </div>
-          <small className={s.facts} aria-live="polite">
-            {point?.totals ? (
-              <>
-                <span>审核{label(point.totals.review)}</span>
-                <span>耗时 {duration(point.duration)}</span>
-                <span>调用 {point.calls ?? "未知"}</span>
-                <span>历史去重 {point.totals.counts.recent_duplicate ?? "未知"}</span>
-              </>
-            ) : (
-              describe(selected ?? "")
-            )}
-          </small>
-          <section>
-            <h2>重复候选与分栏</h2>
-            <div className={s.facts}>
-              <strong title="评估重复候选数 / 已评估候选数">评估判重率 {ratio(duplicateRate)}</strong>
-              <span>{knownDays.duplicateDenominator ?? 0} 期可核</span>
-            </div>
-            <p className={s.facts}>
-              {["current_duplicate", "recent_duplicate"].map((k) => (
-                <span key={k}>
-                  {label(k)} {sums["stage_" + k] ?? "未知"} · {knownDays["stage_" + k] ?? 0} 期
-                </span>
-              ))}
-            </p>
-            {[...sections].map(([key, n]) => (
-              <div className={s.bar} key={key}>
-                <span>{key}</span>
-                <meter value={n} max={sums.topics || 1} />
-                {n} · {percent(n, sums.topics)}
+          <details>
+            <summary>分栏、判重与审核</summary>
+            <section>
+              <h2>重复候选与分栏</h2>
+              <div className={s.facts}>
+                <strong title="评估重复候选数 / 已评估候选数">评估判重率 {ratio(duplicateRate)}</strong>
+                <span>{knownDays.duplicateDenominator ?? 0} 期可核</span>
               </div>
-            ))}
-          </section>
-          <section>
-            <h2>审核与配置变更</h2>
-            <p className={s.facts}>
-              {[...reviews].map(([key, n]) => (
-                <span key={key}>
-                  {key} {n} 期
-                </span>
+              <p className={s.facts}>
+                {["current_duplicate", "recent_duplicate"].map((k) => (
+                  <span key={k}>
+                    {label(k)} {sums["stage_" + k] ?? "未知"} · {knownDays["stage_" + k] ?? 0} 期
+                  </span>
+                ))}
+              </p>
+              {[...sections].map(([key, n]) => (
+                <div className={s.bar} key={key}>
+                  <span>{key}</span>
+                  <meter value={n} max={sums.topics || 1} />
+                  {n} · {percent(n, sums.topics)}
+                </div>
               ))}
-            </p>
-            <p className={s.facts}>
-              {Object.entries({
-                reviewAttempts: "审核尝试",
-                reviewRetries: "审核重试",
-                writeRetries: "写作重试",
-                repairs: "写作修复",
-              }).map(([key, text]) => (
-                <span key={key}>
-                  {text} {sums[key] == null ? "未知" : `${sums[key]} 次 · ${knownDays[key]} 期`}
-                </span>
-              ))}
-            </p>
-            {points.flatMap((p, i) => {
-              const prev: Point | undefined = points[i - 1];
-              if (!prev) return [];
-              return (Object.keys(changes) as (keyof typeof changes)[]).flatMap((k) => {
-                const a = prev[k],
-                  b = p[k];
-                if (a == null || b == null || a === b) return [];
-                const short = (v: string) => (v.length > 30 ? v.slice(0, 12) + "…" : v);
-                return (
-                  <button
-                    className={s.version}
-                    key={p.date + k}
-                    onClick={() => open(p.date)}
-                    title={a + " → " + b}
-                  >
-                    {prev.date} → {p.date}　{changes[k]}　{short(String(a))} → {short(String(b))}
-                  </button>
-                );
-              });
-            })}
-          </section>
+            </section>
+            <section>
+              <h2>审核与配置变更</h2>
+              <p className={s.facts}>
+                {[...reviews].map(([key, n]) => (
+                  <span key={key}>
+                    {key} {n} 期
+                  </span>
+                ))}
+              </p>
+              <p className={s.facts}>
+                {Object.entries({
+                  reviewAttempts: "审核尝试",
+                  reviewRetries: "审核重试",
+                  writeRetries: "写作重试",
+                  repairs: "写作修复",
+                }).map(([key, text]) => (
+                  <span key={key}>
+                    {text} {sums[key] == null ? "未知" : `${sums[key]} 次 · ${knownDays[key]} 期`}
+                  </span>
+                ))}
+              </p>
+              {points.flatMap((p, i) => {
+                const prev: Point | undefined = points[i - 1];
+                if (!prev) return [];
+                return (Object.keys(changes) as (keyof typeof changes)[]).flatMap((k) => {
+                  const a = prev[k],
+                    b = p[k];
+                  if (a == null || b == null || a === b) return [];
+                  const short = (v: string) => (v.length > 30 ? v.slice(0, 12) + "…" : v);
+                  return (
+                    <button
+                      className={s.version}
+                      key={p.date + k}
+                      onClick={() => open(p.date)}
+                      title={a + " → " + b}
+                    >
+                      {prev.date} → {p.date}　{changes[k]}　{short(String(a))} → {short(String(b))}
+                    </button>
+                  );
+                });
+              })}
+            </section>
+          </details>
         </>
       )}
-      <section>
-        <h2>运行与用量</h2>
+      <details>
+        <summary>运行与用量</summary>
         <p className={s.facts}>
           <span>生成任务</span>
           {data.runs.length
@@ -291,7 +298,7 @@ function Series({
         {!!data.outcomes.length && (
           <p>未成稿追踪　{data.outcomes.map((o) => label(o.outcome) + " " + o._count).join("　")}</p>
         )}
-      </section>
+      </details>
     </>
   );
 }

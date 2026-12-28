@@ -486,6 +486,40 @@ describe("AdminPageClient", () => {
 });
 
 describe("日报质量", () => {
+  it("does not substitute today's draft when no edition is published", async () => {
+    searchParamsState.value = "tab=monitoring&section=quality";
+    const fetchMock = vi.fn(async (url: string) =>
+      Response.json(url.includes("quality") ? { latest: null } : buildInitialSettings()));
+    vi.stubGlobal("fetch", fetchMock);
+    render(<AdminPageClient />);
+    expect(await screen.findByText("暂无已刊日报")).toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([url]) => url.includes("view=day"))).toBe(false);
+  });
+
+  it.each([
+    [[1, 3], [6, 10], "hot=1&citation=not_cited"],
+    [[2, 2], [6, 10], "top=1&citation=not_cited"],
+    [null, null, "page=1&pageSize=10"],
+  ] as const)("opens the latest published day with evidence-based filtering %j", async (hot, top, expected) => {
+    searchParamsState.value = "tab=monitoring&section=quality";
+    const fetchMock = vi.fn(async (url: string) => {
+      const view = new URL(url, "http://localhost").searchParams.get("view");
+      const date = "2026-08-01";
+      if (view === "latest") return Response.json({ latest: date });
+      if (view === "day") return Response.json({ date, id: "legacy:old", effective: true,
+        totals: { hot, top, counts: {}, breakdown: [] }, metadata: {} });
+      if (view === "runs" || view === "candidates") return Response.json({ items: [], total: 0, page: 1, pageSize: 10 });
+      return Response.json(buildInitialSettings());
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<AdminPageClient />);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining("view=candidates"), expect.anything()));
+    const request = fetchMock.mock.calls.find(([url]) => url.includes("view=candidates"))![0];
+    expect(request).toContain("date=2026-08-01&id=legacy%3Aold");
+    expect(request.endsWith(expected)).toBe(true);
+    expect(screen.getByLabelText("日报日期")).toHaveValue("2026-08-01");
+  });
+
   it.each([[true, "保留未引用"], [false, "保留 · 引用未知"]] as const)(
     "labels retained candidates according to citation evidence (%s)", async (known, expected) => {
       const { stageName } = await import("@/components/admin/daily-quality/shared");
@@ -512,7 +546,8 @@ describe("日报质量", () => {
     vi.stubGlobal("history", { ...window.history, pushState });
     render(<AdminPageClient />);
     const metric = await screen.findByRole("button", { name: /通过评估 · 建议热点/ });
-    expect(metric).toHaveTextContent(text);
+    await userEvent.click(metric);
+    expect(pushState).toHaveBeenCalledWith(null,"",expect.stringContaining("metric=hot"));
     expect(screen.getByText(/评估判重率/)).toHaveTextContent(text);
     expect(screen.getByText("写作重试 未知")).toBeInTheDocument();
     expect(screen.getByText("已刊 Token 用量未知")).toBeInTheDocument();

@@ -127,6 +127,14 @@ async function trend(params: URLSearchParams) {
 export async function queryDailyQuality(params: URLSearchParams) {
   const view = params.get("view") ?? "trend";
   if (view === "trend") return trend(params);
+  if (view === "latest") {
+    // The latest published report may not have been projected yet.
+    const latest = await prisma.dailyReport.findFirst({
+      where: { timezone: DAILY_REPORT_TIMEZONE, status: "published" },
+      orderBy: { date: "desc" }, select: { date: true },
+    });
+    return { latest: latest?.date ?? null };
+  }
   if (!["day", "runs", "candidates", "crossDay"].includes(view)) throw new QualityQueryError("未知查询");
   const date = dateParam(params.get("date") ?? "");
   const page = integer(params.get("page"), 1, 1000000);

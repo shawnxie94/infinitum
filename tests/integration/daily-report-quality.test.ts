@@ -351,6 +351,11 @@ describe("daily quality projection", () => {
       candidateSnapshot: JSON.stringify(Array.from({ length: 101 }, (_, i) => ({ id: i + 1, title: "equal" }))),
     };
     const report = await prisma.dailyReport.create({ data: { ...data, date, status: "published" } });
+    const recent = await prisma.dailyReport.create({ data: { ...data, date: "2099-12-29", status: "published" } });
+    const draft = await prisma.dailyReport.create({ data: { ...data, date: "2099-12-30", status: "draft" } });
+    expect(await query("latest")).toEqual({ latest: recent.date });
+    expect(await queryDailyQuality(new URLSearchParams("view=day&date="+recent.date))).toMatchObject({ missing: true });
+    await prisma.dailyReport.deleteMany({ where: { id: { in: [recent.id, draft.id] } } });
     await projectReport(date);
     expect(await query("trend")).toMatchObject({ missing: 1 });
     await projectReport(date, true);

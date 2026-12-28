@@ -306,6 +306,8 @@ export function AdminPageClient({ headerLinks = [] }: { headerLinks?: AdminHeade
   const isAISectionCollapsed = collapsedSections.ai;
   const isSettingsContentSectionCollapsed = collapsedSections.content;
   const isTaskSettingsSectionCollapsed = collapsedSections.tasks;
+  const isQuality = primaryTab === "monitoring" && monitoringSubSection === "quality";
+  const [showQualityMenu, setShowQualityMenu] = useState(false);
   const isContentSectionCollapsed = collapsedSections.monitoringContent;
 
   // Sync route state on browser back/forward (popstate). We listen to
@@ -690,9 +692,9 @@ export function AdminPageClient({ headerLinks = [] }: { headerLinks?: AdminHeade
       <GlobalHeader activeNav="admin" isAdmin={true} customLinks={headerLinks} />
       <div className="flex min-h-screen flex-col bg-[var(--background)]">
         <div className="mx-auto w-full max-w-7xl px-4 pt-4 sm:px-6 sm:pt-6 lg:px-8">
-          <div className="mb-3 rounded-sm border border-[color:var(--line)] bg-[var(--bg-muted)] px-3 py-2 text-sm leading-6 text-[var(--text-2)] lg:hidden">
+          {!isQuality && <div className="mb-3 rounded-sm border border-[color:var(--line)] bg-[var(--bg-muted)] px-3 py-2 text-sm leading-6 text-[var(--text-2)] lg:hidden">
             管理后台优先适配桌面端。移动端主要用于内容查看；复杂配置与批量操作建议在电脑上完成。
-          </div>
+          </div>}
           <div className="flex gap-1 border-b border-[color:var(--line)]">
             <SelectableButton
               onClick={() => {
@@ -733,7 +735,11 @@ export function AdminPageClient({ headerLinks = [] }: { headerLinks?: AdminHeade
 
         <div className="max-w-7xl mx-auto w-full flex-1 px-4 sm:px-6 lg:px-8 py-6">
           <div className="flex min-w-0 flex-col gap-6 lg:flex-row">
-            <aside className="w-full flex-shrink-0 lg:w-64">
+            {isQuality && <button type="button" className="text-left text-sm text-[var(--muted)] lg:hidden"
+              aria-expanded={showQualityMenu} onClick={() => setShowQualityMenu(!showQualityMenu)}>
+              监控模块　{showQualityMenu ? "收起 ↑" : "展开 ↓"}
+            </button>}
+            <aside className={isQuality && !showQualityMenu ? "hidden lg:block lg:w-64 lg:shrink-0" : "w-full flex-shrink-0 lg:w-64"}>
               <div className="bg-[var(--surface)] rounded-lg shadow-[var(--shadow-sm)] border border-[color:var(--line)] p-4">
                 <h2 className="font-semibold text-[var(--foreground)] mb-4">
                   {primaryTab === "monitoring" ? "监控模块" : "设置模块"}
@@ -782,7 +788,7 @@ export function AdminPageClient({ headerLinks = [] }: { headerLinks?: AdminHeade
                       </SelectableButton>
 
                       <SelectableButton
-                        onClick={() => navigateAdmin({ primaryTab: "monitoring", monitoringSubSection: "quality" })}
+                        onClick={() => { setShowQualityMenu(false); navigateAdmin({ primaryTab: "monitoring", monitoringSubSection: "quality" }); }}
                         active={monitoringSubSection === "quality"}
                         variant="menu"
                       >

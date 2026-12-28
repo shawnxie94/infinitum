@@ -86,7 +86,7 @@ describe("/api/admin/daily-reports/[date]", () => {
 });
 
 describe("/api/admin/quality/daily", () => {
-  it.each(["trend", "day", "runs", "crossDay", "candidates"])("authenticates before querying %s", async view => {
+  it.each(["latest", "trend", "day", "runs", "crossDay", "candidates"])("authenticates before querying %s", async view => {
     requireAdmin.mockRejectedValueOnce(new Error("Unauthorized"));
     const { GET } = await import("@/app/api/admin/quality/daily/route");
     const response = await GET(new Request("http://localhost/api/admin/quality/daily?view=" + view));

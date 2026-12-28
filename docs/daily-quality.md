@@ -6,6 +6,7 @@
 
 | view | 参数及返回 |
 | --- | --- |
+| latest | 按上海日报日期降序取最近一条已刊日期，缺追踪时仍返回该期。无已刊时返回 null。 |
 | trend（默认） | days=7 或 30，或 from/to（上海日，双端包含，最多 180 天）。points 为有已刊日报的日聚合，sums 按候选或主题求和，knownDays 为字段有值的期数，missing 为已刊但尚未建索引的期数。runs 为按报告日 entityId 统计的任务状态、实际调用总数，outcomes 是无成稿追踪记录的分组，两者不可相加。 |
 | runs | date 必填。按 id 倒序分页列出修订和未成稿记录，current 是当前版本键。 |
 | day | date，默认当前，可指定 runs 返回的 id。effective 表示当前已刊。totals 给出指标，metadata 给出生成和审计信息，task 按任务记录返回耗时、各阶段实际模型及用量来源。 |
@@ -38,7 +39,7 @@ DATABASE_URL=file:/absolute/path/test.db node_modules/.bin/tsx scripts/backfill-
 
 ## 管理后台
 
-从监控 → 日报质量或日报列表的管理员入口打开。直达地址为 `/admin?tab=monitoring&section=quality`。趋势支持 `days=7|30` 或 `from/to`，`metric=top|hot|low|topics`。单日与跨日分别用 `view=day|crossDay` 和 `date`，可选 `id` 固定修订。筛选、搜索、排序和页码随 URL 保留。候选请求使用详情返回的版本键，避免切换修订后混用编号。
+从监控 → 日报质量或日报列表的管理员入口打开。直达地址为 `/admin?tab=monitoring&section=quality`。页面默认打开最近已刊日，指定日期优先。优先列出通过评估、建议热点且相关分 ≥90 的未引用候选，没有时看前十未选，引用无法核对则展示全部。可随时切换全部或展开筛选。趋势支持 `days=7|30` 或 `from/to`，`metric=top|hot|low|topics`。单日与跨日分别用 `view=day|crossDay` 和 `date`，可选 `id` 固定修订。筛选、搜索、排序和页码随 URL 保留。候选请求使用详情返回的版本键，避免切换修订后混用编号。
 
 - 候选接口补充 `top=1`（快照位置 ≤10）、`hot=1`（通过评估且建议热点、相关分 ≥90）、`cited=1`（含引用缺来源行）。可与标题、阶段及引用状态组合。池内频道名次按记录的候选池顺序分频道计数，仅新投影或重新回算可用，不能还原未入池条目在源频道的名次。
 - 趋势的耗时取已刊版本关联任务起止时间，调用总量按区间内生成任务统计。配置对比仅限相邻已刊点均有记录的字段。指纹变化只表明配置有差异。覆盖率衡量选稿行为，不能推断读者体验。
