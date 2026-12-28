@@ -1,13 +1,12 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { QualityTrend } from "@/lib/daily-report/quality-query";
 import { addEventBriefingDays } from "@/lib/events/date";
 import { getTodayDailyReportDate } from "@/lib/daily-report/date";
-import { SelectNative } from "@/components/ui/select-native";
-import { SelectableButton } from "@/components/ui/selectable-button";
 import { EmptyState } from "@/components/ui/empty-state";
-import { TextInput } from "@/components/ui/text-input";
+import { FilterInput } from "@/components/ui/filter-input";
+import { FilterSelect } from "@/components/ui/filter-select";
 import { Button } from "@/components/ui/button";
-import { Fact, Inspector, Query, Tabs, label, duration, percent, ratio, type Navigation } from "./shared";
+import { Fact, Header, Inspector, Pending, Tabs, label, duration, percent, ratio, useQuality, type Navigation } from "./shared";
 import s from "./quality.module.css";
 
 type Open = { open: (date: string) => void };
@@ -41,70 +40,105 @@ export function Trend({ params, go, open }: Navigation & Open) {
   const query = new URLSearchParams({ view: "trend", from, to });
   const [custom, setCustom] = useState(false);
   const range = params.has("from") || custom ? "custom" : params.get("days") === "30" ? "30" : "7";
+  const loaded = useQuality<QualityTrend>(query.toString());
+  const data = loaded.data;
+  const dates = data ? Array.from({ length: data.days }, (_, i) => addEventBriefingDays(data.from, i)) : [];
+  const setRange = (f: string, t: string) => {
+    if (f && t && f <= t) go({ from: f, to: t, days: null, date: null, id: null });
+  };
   return (
     <>
-      <div className={s.toolbar}>
-        <div className={s.pills} role="group" aria-label="趋势指标">
-          {(Object.keys(metrics) as Metric[]).map((key) => (
-            <SelectableButton
-              key={key}
-              variant="pill"
-              className="!px-3 !py-1.5"
-              title={metrics[key][1]}
-              active={metric === key}
-              aria-pressed={metric === key}
-              onClick={() => go({ metric: key })}
-            >
-              {metrics[key][0]}
-            </SelectableButton>
-          ))}
-        </div>
-        <div className={s.range}>
-          <SelectNative
-            aria-label="时间范围"
-            compact
-            value={range}
-            onChange={(value) => {
-              if (value === "custom") return setCustom(true);
-              setCustom(false);
-              go({ days: value, from: null, to: null, date: null, id: null });
-            }}
-            options={[
-              { value: "7", label: "近 7 日" },
-              { value: "30", label: "近 30 日" },
-              { value: "custom", label: "自定义" },
-            ]}
-          />
-        </div>
-      </div>
-      {range === "custom" && (
-        <form
-          className={s.filters + " " + s.dates}
-          key={query.toString()}
-          onSubmit={(e) => {
-            e.preventDefault();
-            const f = new FormData(e.currentTarget);
-            go({ from: String(f.get("from")), to: String(f.get("to")), days: null, date: null, id: null });
-          }}
+      <Header title="质量趋势">
+        <Inspector
+          title="统计明细"
+          wide
+          renderTrigger={(show) => (
+            <Button variant="secondary" aria-haspopup="dialog" disabled={!data} onClick={show}>
+              统计明细
+            </Button>
+          )}
         >
-          <TextInput compact type="date" name="from" required aria-label="开始日期" defaultValue={from} />
-          <TextInput compact type="date" name="to" required aria-label="结束日期" defaultValue={to} />
-          <Button type="submit" size="sm">
-            查询
-          </Button>
-        </form>
+          {() => data && <Stats data={data} open={open} />}
+        </Inspector>
+        <Button
+          variant="secondary"
+          disabled={loaded.loading}
+          aria-busy={loaded.loading || undefined}
+          onClick={loaded.reload}
+        >
+          刷新
+        </Button>
+      </Header>
+
+      <div className="grid grid-cols-1 gap-4 min-[360px]:grid-cols-2 lg:grid-cols-4">
+        <FilterSelect
+          id="daily-quality-metric"
+          label="指标"
+          ariaLabel="趋势指标"
+          value={metric}
+          showSearch={false}
+          onChange={(value) => go({ metric: value })}
+          options={(Object.keys(metrics) as Metric[]).map((value) => ({ value, label: metrics[value][0] }))}
+        />
+        <FilterSelect
+          id="daily-quality-range"
+          label="时间范围"
+          ariaLabel="时间范围"
+          value={range}
+          showSearch={false}
+          onChange={(value) => {
+            if (value === "custom") return setCustom(true);
+            setCustom(false);
+            go({ days: value, from: null, to: null, date: null, id: null });
+          }}
+          options={[
+            { value: "7", label: "近 7 日" },
+            { value: "30", label: "近 30 日" },
+            { value: "custom", label: "自定义" },
+          ]}
+        />
+        {range === "custom" && (
+          <>
+            <FilterInput
+              id="daily-quality-from"
+              label="开始日期"
+              ariaLabel="开始日期"
+              type="date"
+              value={from}
+              onChange={(value) => setRange(value, to)}
+            />
+            <FilterInput
+              id="daily-quality-to"
+              label="结束日期"
+              ariaLabel="结束日期"
+              type="date"
+              value={to}
+              onChange={(value) => setRange(from, value)}
+            />
+          </>
+        )}
+      </div>
+
+      {!data ? (
+        <Pending loaded={loaded} />
+      ) : !data.published ? (
+        <EmptyState>所选日期暂无已刊日报</EmptyState>
+      ) : (
+        <Series {...{ data, open, metric, dates }} />
       )}
-      <Query<QualityTrend> query={query.toString()}>{(data) => <Series {...{ data, open, metric }} />}</Query>
     </>
   );
 }
 
-function Series({ data, open, metric }: { data: QualityTrend; metric: Metric } & Open) {
-  const [focus, setFocus] = useState<string>();
+function Series({ data, open, metric, dates }: { data: QualityTrend; metric: Metric; dates: string[] } & Open) {
   const { sums, knownDays, points, published, missing } = data;
   const byDate = new Map(points.map((p) => [p.date, p]));
-  const dates = Array.from({ length: data.days }, (_, i) => addEventBriefingDays(data.from, i));
   const max = Math.max(1, ...points.map((p) => p.totals?.topics ?? 0));
+  // Long ranges scroll; start at the latest days.
+  const chart = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (chart.current) chart.current.scrollLeft = chart.current.scrollWidth;
+  }, [data.from, data.to]);
   function describe(date: string) {
     const p = byDate.get(date);
     if (!p) return "无已刊";
@@ -112,7 +146,6 @@ function Series({ data, open, metric }: { data: QualityTrend; metric: Metric } &
     if (!t) return "缺追踪";
     return metric === "topics" ? String(t.topics ?? "未知") : ratio(t[metric]);
   }
-  const selected = focus && dates.includes(focus) ? focus : points.at(-1)?.date;
   const total =
     metric === "topics"
       ? null
@@ -120,66 +153,45 @@ function Series({ data, open, metric }: { data: QualityTrend; metric: Metric } &
         ? null
         : [sums[metric + "Numerator"], sums[metric + "Denominator"]];
   return (
-    <>
-      {!published ? (
-        <EmptyState>所选日期暂无已刊日报</EmptyState>
-      ) : (
-        <>
-          <div className={s.headline}>
-            <b>{metric === "topics" ? (sums.topics ?? "未知") : total ? percent(total[0], total[1]) : "未知"}</b>
-            <span>
-              {total && total.join(" / ") + " · "}
-              {knownDays[metric === "topics" ? metric : metric + "Denominator"] ?? 0} 期可核
-            </span>
-            <span className={s.aside}>
-              已刊 {published} / {data.days} 天{missing > 0 && ` · 缺追踪 ${missing} 期`}
-            </span>
-          </div>
-          <div className={s.chart} data-week={dates.length <= 7} aria-label={metrics[metric][1]}>
-            {dates.map((date) => {
-              const t = byDate.get(date)?.totals;
-              const pair = metric === "topics" ? null : t?.[metric];
-              const v =
-                metric === "topics" ? (t?.topics == null ? null : t.topics / max) : pair?.[1] ? pair[0] / pair[1] : null;
-              const info = date + " " + metrics[metric][1] + " " + describe(date);
-              return (
-                <button
-                  type="button"
-                  key={date}
-                  title={info}
-                  aria-label={info}
-                  onMouseEnter={() => setFocus(date)}
-                  onFocus={() => setFocus(date)}
-                  onClick={() => open(date)}
-                  data-selected={date === selected}
-                  data-empty={v == null}
-                >
-                  <span>
-                    {v == null
-                      ? describe(date).split(" · ")[0]
-                      : metric === "topics"
-                        ? t?.topics
-                        : Math.round(v * 100) + "%"}
-                  </span>
-                  <span className={s.track}>{v != null && <i style={{ height: Math.max(v * 100, 2) + "%" }} />}</span>
-                  <span>{date.slice(5)}</span>
-                </button>
-              );
-            })}
-          </div>
-        </>
-      )}
-      <div className={s.actions}>
-        {selected && published > 0 && (
-          <button type="button" className={s.link} onClick={() => open(selected)}>
-            查看 {selected.slice(5)}
-          </button>
-        )}
-        <Inspector title="统计明细" wide>
-          {() => <Stats data={data} open={open} />}
-        </Inspector>
+    <div>
+      <div className={s.headline}>
+        <b>{metric === "topics" ? (sums.topics ?? "未知") : total ? percent(total[0], total[1]) : "未知"}</b>
+        <span>
+          {total && total.join(" / ") + " · "}
+          {knownDays[metric === "topics" ? metric : metric + "Denominator"] ?? 0} 期可核
+        </span>
+        <span className={s.aside}>
+          已刊 {published} / {data.days} 天{missing > 0 && ` · 缺追踪 ${missing} 期`}
+        </span>
       </div>
-    </>
+      <div ref={chart} className={s.chart} data-week={dates.length <= 7} aria-label={metrics[metric][1]}>
+        {dates.map((date) => {
+          const point = byDate.get(date);
+          const t = point?.totals;
+          const pair = metric === "topics" ? null : t?.[metric];
+          const v =
+            metric === "topics" ? (t?.topics == null ? null : t.topics / max) : pair?.[1] ? pair[0] / pair[1] : null;
+          const info = date + " " + metrics[metric][1] + " " + describe(date);
+          return (
+            <button
+              type="button"
+              key={date}
+              title={info}
+              aria-label={info}
+              disabled={!point}
+              onClick={point ? () => open(date) : undefined}
+              data-empty={v == null}
+            >
+              <span>
+                {v == null ? describe(date).split(" · ")[0] : metric === "topics" ? t?.topics : Math.round(v * 100) + "%"}
+              </span>
+              <span className={s.track}>{v != null && <i style={{ height: Math.max(v * 100, 2) + "%" }} />}</span>
+              <span>{date.slice(5)}</span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
   );
 }
 

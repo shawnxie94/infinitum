@@ -519,9 +519,17 @@ describe("日报质量", () => {
     expect(request.endsWith(expected)).toBe(true);
     expect(screen.getByLabelText("日报日期")).toHaveValue("2026-08-01");
     expect(screen.getByLabelText("候选范围")).toHaveDisplayValue(scope);
-    // The default list carries no search box or hidden filters.
-    expect(screen.queryByLabelText("搜索候选标题")).toBeNull();
-    expect(screen.queryByRole("button", { name: "清除筛选" })).toBeNull();
+    // All six review fields stay visible without a "more filters" toggle.
+    expect(screen.queryByRole("button", { name: /^更多筛选/ })).toBeNull();
+    expect(screen.getByLabelText("候选去向")).toHaveDisplayValue("不限");
+    expect(screen.getByLabelText("搜索候选标题")).toHaveValue("");
+    expect(screen.getByLabelText("候选编号")).toHaveValue(null);
+    expect(screen.getByLabelText("候选排序")).toHaveDisplayValue("追踪顺序");
+    expect(screen.getByRole("button", { name: "清空筛选" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "生成详情" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "刷新" })).toBeEnabled();
+    // No jump to the whole published edition from the review page.
+    expect(screen.queryByRole("link", { name: /已刊正文/ })).toBeNull();
     expect(await screen.findByText(empty)).toBeInTheDocument();
     // Only an emptied review scope offers the way back to the full list; never a guessed cause.
     expect(!!screen.queryByRole("button", { name: "查看全部" })).toBe(!!hot);
@@ -662,20 +670,132 @@ describe("日报质量", () => {
   });
 
   it.each([
-    ["filter=plan_unselected&q=%E6%A8%A1%E5%9E%8B", "2", { filter: null, q: null }],
-    ["filter=all&sort=relevance", "1", { filter: "all", sort: null }],
-  ] as const)("shows active filters and clears them in one step (%s)", async (search, count, cleared) => {
-    const { Candidates } = await import("@/components/admin/daily-quality/candidates");
-    const data = { date: "2026-08-01", id: "legacy:old", effective: true,
-      totals: { hot: [1, 3], top: [6, 10], breakdown: [], referencesKnown: true }, metadata: {} };
-    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ items: [], total: 0, page: 1, pageSize: 10 })));
-    const go = vi.fn();
-    render(<Candidates data={data as unknown as import("@/lib/daily-report/quality-query").QualityDay}
-      params={new URLSearchParams(search)} go={go} cross={false} />);
-    expect(screen.getByRole("button", { name: "筛选" + count })).toHaveAttribute("aria-expanded", "true");
+    ["filter=plan_unselected&q=%E6%A8%A1%E5%9E%8B", { filter: null, q: null }],
+    ["filter=all&sort=relevance", { filter: "all", sort: null }],
+  ] as const)("shows active filters and clears them in one step (%s)", async (search, cleared) => {
+    searchParamsState.value = "tab=monitoring&section=quality&date=2026-08-01&" + search;
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const view = new URL(url, "http://localhost").searchParams.get("view");
+      if (view === "day") return Response.json({ date: "2026-08-01", id: "legacy:old", effective: true,
+        totals: { hot: [1, 3], top: [6, 10], counts: {}, breakdown: [], referencesKnown: true }, metadata: {} });
+      if (view === "candidates") return Response.json({ items: [], total: 0, page: 1, pageSize: 10 });
+      return Response.json(buildInitialSettings());
+    }));
+    const pushState = vi.fn();
+    vi.stubGlobal("history", { ...window.history, pushState });
+    render(<AdminPageClient />);
+    const clearButton = await screen.findByRole("button", { name: "清空筛选" });
+    await waitFor(() => expect(clearButton).toBeEnabled());
+    expect(screen.queryByRole("button", { name: /^更多筛选/ })).toBeNull();
     expect(screen.getByLabelText("搜索候选标题")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "清除筛选" }));
-    expect(go).toHaveBeenLastCalledWith(expect.objectContaining({ ...cleared, page: null, number: null }));
+    expect(screen.getByLabelText("候选编号")).toBeInTheDocument();
+    expect(screen.getByLabelText("候选去向")).toBeInTheDocument();
+    expect(screen.getByLabelText("候选排序")).toBeInTheDocument();
+    await userEvent.click(clearButton);
+    const url = new URLSearchParams(String(pushState.mock.calls.at(-1)?.[2]).slice(1));
+    for (const [key, value] of Object.entries(cleared)) expect(url.get(key)).toBe(value);
+    expect(url.get("number")).toBeNull();
+    expect(url.get("date")).toBe("2026-08-01");
+  });
+
+  it("refreshes the review page with real GET requests, keeps all state, and prevents duplicate clicks", async () => {
+    searchParamsState.value =
+      "tab=monitoring&section=quality&date=2026-08-01&id=revision%3Aold&filter=all&q=%E6%A8%A1%E5%9E%8B&number=12&sort=relevance&page=2&size=20";
+    let candidateCalls = 0;
+    let releaseRefresh: (() => void) | null = null;
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      expect(init?.method ?? "GET").toBe("GET");
+      const view = new URL(url, "http://localhost").searchParams.get("view");
+      if (view === "day") {
+        return Response.json({
+          date: "2026-08-01",
+          id: "revision:old",
+          effective: false,
+          totals: { hot: [1, 3], top: [6, 10], counts: {}, breakdown: [], referencesKnown: true },
+          metadata: {},
+        });
+      }
+      if (view === "candidates") {
+        candidateCalls += 1;
+        if (candidateCalls === 2) {
+          await new Promise<void>((resolve) => {
+            releaseRefresh = resolve;
+          });
+        }
+        return Response.json({
+          items: [
+            {
+              title: candidateCalls === 1 ? "初始模型新闻" : "刷新后模型新闻",
+              ordinal: 21,
+              stage: "cited",
+              cited: true,
+              citation: "linked",
+              crossDay: false,
+              evidence: { history: { matches: [] }, final: [], sources: [] },
+            },
+          ],
+          total: 25,
+          page: 2,
+          pageSize: 20,
+        });
+      }
+      return Response.json(buildInitialSettings());
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const pushState = vi.fn();
+    vi.stubGlobal("history", { ...window.history, pushState });
+    render(<AdminPageClient />);
+    expect(await screen.findByRole("button", { name: /初始模型新闻/ })).toBeInTheDocument();
+    const refresh = screen.getByRole("button", { name: "刷新" });
+    await waitFor(() => expect(refresh).toBeEnabled());
+    const qualityCallsBefore = fetchMock.mock.calls.filter(([url]) => String(url).includes("/api/admin/quality/daily")).length;
+
+    await userEvent.click(refresh);
+    expect(refresh).toBeDisabled();
+    await userEvent.click(refresh);
+    await waitFor(() => expect(releaseRefresh).not.toBeNull());
+    releaseRefresh!();
+
+    expect(await screen.findByRole("button", { name: /刷新后模型新闻/ })).toBeInTheDocument();
+    await waitFor(() => expect(refresh).toBeEnabled());
+    const qualityCallsAfter = fetchMock.mock.calls
+      .filter(([url]) => String(url).includes("/api/admin/quality/daily"))
+      .slice(qualityCallsBefore)
+      .map(([url]) => String(url));
+    expect(qualityCallsAfter.some((url) => url.includes("view=day") && url.includes("date=2026-08-01") && url.includes("id=revision%3Aold"))).toBe(true);
+    expect(
+      qualityCallsAfter.some(
+        (url) =>
+          url.includes("view=candidates") &&
+          url.includes("id=revision%3Aold") &&
+          url.includes("page=2&pageSize=20") &&
+          url.includes("q=%E6%A8%A1%E5%9E%8B") &&
+          url.includes("number=12") &&
+          url.includes("sort=relevance"),
+      ),
+    ).toBe(true);
+    expect(candidateCalls).toBe(2);
+    expect(pushState).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [{ status: "published" }, "本期已刊，暂无追踪记录"],
+    [null, "当日暂无已刊日报"],
+  ] as const)("keeps the review header usable without tracking data (%j)", async (report, expectedText) => {
+    searchParamsState.value = "tab=monitoring&section=quality&date=2026-08-01";
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const view = new URL(url, "http://localhost").searchParams.get("view");
+      if (view === "day") return Response.json({ date: "2026-08-01", missing: true, report });
+      return Response.json(buildInitialSettings());
+    }));
+    render(<AdminPageClient />);
+    expect(await screen.findByText(expectedText)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "生成详情" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "修订记录" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "清空筛选" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "刷新" })).toBeEnabled();
+    expect(document.querySelector("#daily-quality a")).toBeNull();
+    expect(screen.getByLabelText("日报日期")).toHaveValue("2026-08-01");
   });
 
   it.each([[true, "保留未引用"], [false, "保留 · 引用未知"]] as const)(
@@ -703,8 +823,8 @@ describe("日报质量", () => {
     const pushState = vi.fn();
     vi.stubGlobal("history", { ...window.history, pushState });
     render(<AdminPageClient />);
-    const metric = await screen.findByRole("button", { name: "热点覆盖" });
-    await userEvent.click(metric);
+    const metric = await screen.findByLabelText("趋势指标");
+    await userEvent.selectOptions(metric, "hot");
     expect(pushState).toHaveBeenCalledWith(null,"",expect.stringContaining("metric=hot"));
     const details = screen.getByRole("button", { name: "统计明细" });
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -720,7 +840,70 @@ describe("日报质量", () => {
     expect(screen.getByText("Token 用量").parentElement).toHaveTextContent("Token 用量未知");
     await userEvent.click(screen.getByRole("button", { name: "关闭" }));
     expect(screen.queryByRole("dialog")).toBeNull();
-    await userEvent.click(await screen.findByRole("button", { name: /2026-08-01 快照前十/ }));
-    expect(pushState).toHaveBeenCalledWith(null, "", expect.stringContaining("view=day&from=2026-08-01&to=2026-08-01&date=2026-08-01"));
+    // No separate "查看日期" header action; clicking the day column or its date label opens the day directly.
+    expect(screen.queryByRole("button", { name: /^查看\s*/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "刷新" })).toBeEnabled();
+    await userEvent.click(screen.getByText("08-01"));
+    expect(pushState).toHaveBeenLastCalledWith(null, "", expect.stringContaining("view=day&from=2026-08-01&to=2026-08-01&date=2026-08-01"));
+  });
+
+  it("handles trend chart interaction for tracked, missing-tracking, and unpublished days plus refresh", async () => {
+    searchParamsState.value = "tab=monitoring&section=quality&view=trend&from=2026-08-01&to=2026-08-03&metric=hot";
+    let trendCalls = 0;
+    let releaseRefresh: (() => void) | null = null;
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      expect(init?.method ?? "GET").toBe("GET");
+      if (!url.includes("quality")) return Response.json(buildInitialSettings());
+      trendCalls += 1;
+      if (trendCalls === 2) {
+        await new Promise<void>((resolve) => {
+          releaseRefresh = resolve;
+        });
+      }
+      return Response.json({
+        from: "2026-08-01",
+        to: "2026-08-03",
+        days: 3,
+        published: 2,
+        missing: 1,
+        sums: { hotNumerator: trendCalls === 1 ? 1 : 2, hotDenominator: 2 },
+        knownDays: { hotDenominator: 1 },
+        runs: [],
+        outcomes: [],
+        points: [
+          { date: "2026-08-01", totals: { hot: [trendCalls === 1 ? 1 : 2, 2], counts: {}, breakdown: [] } },
+          { date: "2026-08-02", totals: null },
+        ],
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const pushState = vi.fn();
+    vi.stubGlobal("history", { ...window.history, pushState });
+    render(<AdminPageClient />);
+    const trackedDay = await screen.findByRole("button", { name: /2026-08-01.*50%/ });
+    expect(screen.queryByRole("button", { name: /^查看/ })).toBeNull();
+    const missingTrackingDay = screen.getByRole("button", { name: /2026-08-02.*缺追踪/ });
+    const unpublishedDay = screen.getByRole("button", { name: /2026-08-03.*无已刊/ });
+    expect(trackedDay).toBeEnabled();
+    expect(missingTrackingDay).toBeEnabled();
+    expect(unpublishedDay).toBeDisabled();
+
+    // Refresh re-fetches current trend with duplicate-click protection and preserves range/metric.
+    const refresh = screen.getByRole("button", { name: "刷新" });
+    await userEvent.click(refresh);
+    expect(refresh).toBeDisabled();
+    await userEvent.click(refresh);
+    await waitFor(() => expect(releaseRefresh).not.toBeNull());
+    releaseRefresh!();
+    expect(await screen.findByRole("button", { name: /2026-08-01.*100%/ })).toBeInTheDocument();
+    await waitFor(() => expect(refresh).toBeEnabled());
+    expect(trendCalls).toBe(2);
+
+    // Keyboard activation on tracked day and click on missing-tracking day keep range and metric.
+    trackedDay.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(String(pushState.mock.calls.at(-1)?.[2])).toContain("view=day&from=2026-08-01&to=2026-08-03&metric=hot&date=2026-08-01");
+    await userEvent.click(missingTrackingDay);
+    expect(String(pushState.mock.calls.at(-1)?.[2])).toContain("view=day&from=2026-08-01&to=2026-08-03&metric=hot&date=2026-08-02");
   });
 });

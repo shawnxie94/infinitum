@@ -2,12 +2,11 @@ import { useState } from "react";
 import type { QualityCandidates, QualityDay } from "@/lib/daily-report/quality-query";
 import { StatusTag } from "@/components/ui/status-tag";
 import { EmptyState } from "@/components/ui/empty-state";
-import { SelectNative } from "@/components/ui/select-native";
-import { TextInput } from "@/components/ui/text-input";
+import { FilterInput } from "@/components/ui/filter-input";
+import { FilterSelect } from "@/components/ui/filter-select";
 import { ChevronIcon } from "@/components/ui/chevron-icon";
-import { IconFilter } from "@/components/ui/icons";
 import { Button } from "@/components/ui/button";
-import { Fact, Inspector, label, stages, stageName, shortDate, Pager, Query, type Navigation } from "./shared";
+import { Fact, Inspector, Pending, label, stages, stageName, shortDate, Pager, useQuality, type Navigation } from "./shared";
 import s from "./quality.module.css";
 
 // Keys are part of shareable URLs.
@@ -24,6 +23,8 @@ const filters: Record<string, [string, Record<string, string>]> = {
 const quick = ["hotMiss", "topMiss", "all"];
 const clear = { page: null, q: null, number: null, sort: null };
 type Row = QualityCandidates["items"][number];
+export type CandidatesResult = QualityCandidates | { missing: true };
+type Scoped = Navigation & { data: QualityDay; cross: boolean };
 
 function relation(row: Row) {
   const h = row.evidence.history;
@@ -37,8 +38,10 @@ function tone(row: Row) {
   return row.cited ? ("success" as const) : ("neutral" as const);
 }
 
-export function Candidates({ data, params, go, cross }: Navigation & { data: QualityDay; cross: boolean }) {
-  const { hot, top } = data.totals;
+/** Review scope and refinements, read from the URL. */
+export function reviewFilter(params: URLSearchParams, data: QualityDay | undefined, cross: boolean) {
+  const hot = data?.totals.hot;
+  const top = data?.totals.top;
   const defaultFilter =
     cross || ["q", "number", "sort", "page"].some((k) => params.has(k))
       ? "all"
@@ -51,11 +54,17 @@ export function Candidates({ data, params, go, cross }: Navigation & { data: Qua
   const q = params.get("q") || "";
   const number = params.get("number") || "";
   const sort = params.get("sort") || "";
-  // Anything beyond the review scope counts as a filter the reader must be able to see and clear.
   const inScope = cross ? filter === "all" : quick.includes(filter);
+  // Anything beyond the review scope counts as a filter the reader must be able to see and clear.
   const active = [q, number, sort, inScope ? "" : filter].filter(Boolean).length;
-  const expanded = params.get("search") === "1" || (!params.has("search") && active > 0);
-  const query = new URLSearchParams({
+  const cleared = { filter: cross || !inScope ? null : filter, search: null, ...clear };
+  return { hot, top, filter, q, number, sort, inScope, active, cleared };
+}
+
+export function candidatesQuery(data: QualityDay | undefined, params: URLSearchParams, cross: boolean) {
+  if (!data) return null;
+  const { filter, q, number, sort } = reviewFilter(params, data, cross);
+  return new URLSearchParams({
     view: cross ? "crossDay" : "candidates",
     date: data.date,
     id: data.id,
@@ -65,181 +74,210 @@ export function Candidates({ data, params, go, cross }: Navigation & { data: Qua
     ...(number && { number }),
     ...(sort && { sort }),
     ...(filter !== "all" && (filters[filter]?.[1] ?? { stage: filter })),
-  });
-  const miss: Record<string, number | null> = { hotMiss: hot && hot[1] - hot[0], topMiss: top && top[1] - top[0] };
-  const filterName = (k: string) => filters[k]?.[0] ?? stageName(k, data.totals.referencesKnown);
+  }).toString();
+}
+
+function names(data?: QualityDay) {
+  const hot = data?.totals.hot;
+  const top = data?.totals.top;
+  const referencesKnown = data?.totals.referencesKnown ?? true;
+  const miss: Record<string, number | null | undefined> = {
+    hotMiss: hot && hot[1] - hot[0],
+    topMiss: top && top[1] - top[0],
+  };
+  const filterName = (k: string) => filters[k]?.[0] ?? stageName(k, referencesKnown);
   const scope = (k: string) => (k === "all" ? "全部候选" : filterName(k) + (miss[k] == null ? "" : ` · ${miss[k]} 条`));
+  return { filterName, scope };
+}
+
+/** Always-visible six-field review filter bar: 3x2 on desktop, 2-col or 1-col on narrow screens. */
+export function ReviewFilters({
+  date,
+  data,
+  params,
+  go,
+  cross,
+  reset,
+}: Navigation & { date: string; data?: QualityDay; cross: boolean; reset: Record<string, null> }) {
+  const { filter, q, number, sort, inScope } = reviewFilter(params, data, cross);
+  const { filterName, scope } = names(data);
+  const [draft, setDraft] = useState({ q, number, text: q, no: number });
+  if (draft.q !== q || draft.number !== number) {
+    setDraft({ q, number, text: q, no: number });
+  }
+  const text = draft.q === q && draft.number === number ? draft.text : q;
+  const no = draft.q === q && draft.number === number ? draft.no : number;
+  const submit = () => go({ filter, q: text.trim(), number: no.trim(), page: null });
+  return (
+    <form
+      className="grid grid-cols-1 gap-4 min-[360px]:grid-cols-2 lg:grid-cols-3"
+      onSubmit={(e) => {
+        e.preventDefault();
+        submit();
+      }}
+    >
+      <FilterInput
+        id="daily-quality-date"
+        label="日期"
+        ariaLabel="日报日期"
+        type="date"
+        value={date}
+        onChange={(value) => {
+          if (value) go({ ...reset, date: value });
+        }}
+      />
+      <FilterSelect
+        id="daily-quality-scope"
+        label="范围"
+        ariaLabel="候选范围"
+        value={cross ? "crossDay" : filter}
+        showSearch={false}
+        onChange={(value) =>
+          // The date and pinned revision stay; only the scope and its refinements change.
+          go(value === "crossDay" ? { view: "crossDay", filter: null, ...clear } : { view: null, filter: value, ...clear })
+        }
+        options={[
+          { value: "hotMiss", label: scope("hotMiss") },
+          { value: "topMiss", label: scope("topMiss") },
+          { value: "crossDay", label: "跨日关联" },
+          { value: "all", label: scope("all") },
+          ...(cross || inScope ? [] : [{ value: filter, label: filterName(filter) }]),
+        ]}
+      />
+      <FilterSelect
+        id="daily-quality-stage"
+        label="去向"
+        ariaLabel="候选去向"
+        value={inScope ? "" : filter}
+        showSearch={false}
+        onChange={(value) => go({ filter: value || null, page: null })}
+        options={[
+          { value: "", label: "不限" },
+          ...Object.keys(filters)
+            .filter((k) => !quick.includes(k))
+            .map((value) => ({ value, label: filterName(value) })),
+          ...Object.keys(stages).map((value) => ({ value, label: filterName(value) })),
+        ]}
+      />
+      <FilterInput
+        id="daily-quality-q"
+        label="标题"
+        ariaLabel="搜索候选标题"
+        placeholder="搜索标题"
+        value={text}
+        onChange={(value) => setDraft({ q, number, text: value, no })}
+      />
+      <FilterInput
+        id="daily-quality-number"
+        label="编号"
+        ariaLabel="候选编号"
+        type="number"
+        placeholder="候选编号"
+        value={no}
+        onChange={(value) => setDraft({ q, number, text, no: value })}
+      />
+      <FilterSelect
+        id="daily-quality-sort"
+        label="排序"
+        ariaLabel="候选排序"
+        value={sort}
+        showSearch={false}
+        onChange={(value) => go({ filter, sort: value, page: null })}
+        options={[
+          { value: "", label: "追踪顺序" },
+          { value: "relevance", label: "相关分降序" },
+        ]}
+      />
+      <button type="submit" hidden />
+    </form>
+  );
+}
+
+export function Candidates({
+  data,
+  params,
+  go,
+  cross,
+  loaded: externalLoaded,
+}: Scoped & { loaded?: ReturnType<typeof useQuality<CandidatesResult>> }) {
+  const { hot, top, filter, q, number } = reviewFilter(params, data, cross);
+  const query = candidatesQuery(data, params, cross)!;
+  const internalLoaded = useQuality<CandidatesResult>(externalLoaded ? null : query);
+  const loaded = externalLoaded ?? internalLoaded;
+  const result = loaded.data;
   return (
     <div id="candidate-list" data-cross={cross} className="scroll-mt-20">
-      <div className={s.toolbar}>
-        <div className={s.scope}>
-          <SelectNative
-            aria-label="候选范围"
-            value={cross ? "crossDay" : filter}
-            onChange={(value) =>
-              // The date and pinned revision stay; only the scope and its refinements change.
-              go(value === "crossDay" ? { view: "crossDay", filter: null, ...clear } : { view: null, filter: value, ...clear })
-            }
-            options={[
-              { value: "hotMiss", label: scope("hotMiss") },
-              { value: "topMiss", label: scope("topMiss") },
-              { value: "crossDay", label: "跨日关联" },
-              { value: "all", label: scope("all") },
-              ...(cross || inScope ? [] : [{ value: filter, label: filterName(filter) }]),
-            ]}
-          />
-        </div>
-        <div className={s.tools}>
-          {active > 0 && (
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => go({ filter: cross || !inScope ? null : filter, ...clear })}
+      {result === undefined ? (
+        <Pending loaded={loaded} />
+      ) : "missing" in result ? (
+        <EmptyState>此版本暂无追踪记录</EmptyState>
+      ) : (
+        <>
+          {!result.items.length ? (
+            <EmptyState
+              action={
+                !cross &&
+                filter !== "all" &&
+                !q &&
+                !number && (
+                  <Button size="sm" onClick={() => go({ filter: "all", ...clear })}>
+                    查看全部
+                  </Button>
+                )
+              }
             >
-              清除筛选
-            </Button>
-          )}
-          <Button
-            size="sm"
-            aria-expanded={expanded}
-            className={expanded ? s.toggled : undefined}
-            onClick={() => go({ search: expanded ? "0" : "1" })}
-          >
-            <IconFilter className="mr-1.5" />
-            筛选
-            {active > 0 && <b className={s.count}>{active}</b>}
-          </Button>
-        </div>
-      </div>
-      {expanded && (
-        <form
-          className={s.filters}
-          key={q + "|" + number}
-          onSubmit={(e) => {
-            e.preventDefault();
-            const f = new FormData(e.currentTarget);
-            go({ filter, q: String(f.get("q") ?? "").trim(), number: String(f.get("number") ?? ""), page: null });
-          }}
-        >
-          <TextInput
-            name="q"
-            type="search"
-            compact
-            enterKeyHint="search"
-            aria-label="搜索候选标题"
-            placeholder="搜索标题"
-            maxLength={120}
-            defaultValue={q}
-          />
-          <TextInput
-            name="number"
-            type="number"
-            compact
-            min="1"
-            max="2147483647"
-            aria-label="候选编号"
-            placeholder="编号"
-            defaultValue={number}
-          />
-          <SelectNative
-            aria-label="候选去向"
-            value={inScope ? "" : filter}
-            compact
-            onChange={(value) => go({ filter: value || null, page: null })}
-            options={[
-              { value: "", label: "不限去向" },
-              ...Object.keys(filters)
-                .filter((k) => !quick.includes(k))
-                .map((value) => ({ value, label: filterName(value) })),
-              ...Object.keys(stages).map((value) => ({ value, label: filterName(value) })),
-            ]}
-          />
-          <SelectNative
-            aria-label="候选排序"
-            value={sort}
-            compact
-            onChange={(value) => go({ filter, sort: value, page: null })}
-            options={[
-              { value: "", label: "追踪顺序" },
-              { value: "relevance", label: "相关分降序" },
-            ]}
-          />
-          <button type="submit" hidden />
-        </form>
-      )}
-      <Query<QualityCandidates | { missing: true }> query={query.toString()}>
-        {(result) =>
-          "missing" in result ? (
-            <EmptyState>此版本暂无追踪记录</EmptyState>
+              {q || number || result.page > 1
+                ? "没有匹配的候选"
+                : (filter === "hotMiss" && !hot) || (filter === "topMiss" && !top)
+                  ? "记录不全，无法确认未选候选"
+                  : filter === "hotMiss" || filter === "topMiss"
+                    ? "没有待复核的候选"
+                    : cross
+                      ? "未留存跨日关联"
+                      : "没有匹配的候选"}
+            </EmptyState>
           ) : (
-            <>
-              {!result.items.length ? (
-                <EmptyState
-                  action={
-                    !cross &&
-                    filter !== "all" &&
-                    !q &&
-                    !number && (
-                      <Button size="sm" onClick={() => go({ filter: "all", ...clear })}>
-                        查看全部
-                      </Button>
-                    )
-                  }
-                >
-                  {q || number || result.page > 1
-                    ? "没有匹配的候选"
-                    : (filter === "hotMiss" && !hot) || (filter === "topMiss" && !top)
-                      ? "记录不全，无法确认未选候选"
-                      : filter === "hotMiss" || filter === "topMiss"
-                        ? "没有待复核的候选"
-                        : cross
-                          ? "未留存跨日关联"
-                          : "没有匹配的候选"}
-                </EmptyState>
-              ) : (
-                <div className={s.list}>
-                  <div className={s.listHead} aria-hidden="true">
-                    <span>新闻</span>
-                    <span>去向</span>
-                  </div>
-                  {result.items.map((row) => {
-                    const r = cross ? relation(row) : null;
-                    return (
-                      <Inspector
-                        title={row.title}
-                        key={query.toString() + row.ordinal}
-                        className={s.news}
-                        trigger={
-                          <>
-                            <span className={s.title}>
-                              {row.title}
-                              {r && (r.date || row.evidence.assessment?.historyDecision) && (
-                                <small className={s.meta}>
-                                  {r.date
-                                    ? `上次 ${shortDate(r.date, data.date)}${r.by ? " · " + r.by : ""}`
-                                    : "历史判断 " + label(row.evidence.assessment?.historyDecision)}
-                                </small>
-                              )}
-                            </span>
-                            <span>
-                              <StatusTag tone={tone(row)}>{stageName(row.stage, row.citation !== "unknown")}</StatusTag>
-                            </span>
-                          </>
-                        }
-                      >
-                        {() => <Evidence {...{ row, data }} />}
-                      </Inspector>
-                    );
-                  })}
-                </div>
-              )}
-              {(result.total > 10 || result.page > 1 || result.pageSize !== 10) && (
-                <Pager data={result} onChange={(page, size) => go({ filter, page, size }, "candidate-list")} />
-              )}
-            </>
-          )
-        }
-      </Query>
+            <div className={s.list}>
+              <div className={s.listHead} aria-hidden="true">
+                <span>新闻</span>
+                <span>去向</span>
+              </div>
+              {result.items.map((row) => {
+                const r = cross ? relation(row) : null;
+                return (
+                  <Inspector
+                    title={row.title}
+                    key={query + row.ordinal}
+                    className={s.news}
+                    trigger={
+                      <>
+                        <span className={s.title}>
+                          {row.title}
+                          {r && (r.date || row.evidence.assessment?.historyDecision) && (
+                            <small className={s.meta}>
+                              {r.date
+                                ? `上次 ${shortDate(r.date, data.date)}${r.by ? " · " + r.by : ""}`
+                                : "历史判断 " + label(row.evidence.assessment?.historyDecision)}
+                            </small>
+                          )}
+                        </span>
+                        <span>
+                          <StatusTag tone={tone(row)}>{stageName(row.stage, row.citation !== "unknown")}</StatusTag>
+                        </span>
+                      </>
+                    }
+                  >
+                    {() => <Evidence {...{ row, data }} />}
+                  </Inspector>
+                );
+              })}
+            </div>
+          )}
+          {(result.total > 10 || result.page > 1 || result.pageSize !== 10) && (
+            <Pager data={result} onChange={(page, size) => go({ filter, page, size }, "candidate-list")} />
+          )}
+        </>
+      )}
     </div>
   );
 }
@@ -336,7 +374,7 @@ function Evidence({ row, data }: { row: Row; data: QualityDay }) {
                 const text = [match.title, match.topic].filter((t, j, all) => t && t !== row.title && all.indexOf(t) === j);
                 return (
                   <li key={i}>
-                    <a href={`/daily/${match.date}`}>{shortDate(match.date, data.date)} ↗</a>
+                    <span>{shortDate(match.date, data.date)}</span>
                     <span className={s.muted}>
                       相隔 {(Date.parse(data.date) - Date.parse(match.date)) / 86400000} 天 · {by.join("、")}
                       {match.sourceName && " · " + match.sourceName}

@@ -89,10 +89,15 @@ export function shortDate(date: string, reference?: string) {
   return reference && date.slice(0, 5) === reference.slice(0, 5) ? date.slice(5) : date;
 }
 
-export function Query<T>({ query, children }: { query: string; children: (data: T) => ReactNode }) {
+type Loaded<T> = { query: string; revision: number; data?: T; error?: string; auth?: boolean };
+
+/** Fetches one quality query; the result is tied to the query string so stale data never shows. */
+export function useQuality<T>(query: string | null, revision = 0) {
   const [retry, setRetry] = useState(0);
-  const [result, setResult] = useState<{ query: string; data?: T; error?: string; auth?: boolean }>();
+  const [result, setResult] = useState<Loaded<T>>();
+  const targetRevision = revision + retry;
   useEffect(() => {
+    if (query == null) return;
     const controller = new AbortController();
     const { signal } = controller;
     async function load() {
@@ -100,27 +105,44 @@ export function Query<T>({ query, children }: { query: string; children: (data: 
         const response = await fetch("/api/admin/quality/daily?" + query, { signal, cache: "no-store" });
         const data = await response.json();
         if (signal.aborted) return;
-        if (response.ok) setResult({ query, data });
+        if (response.ok) setResult({ query: query!, revision: targetRevision, data });
         else
           setResult({
-            query,
+            query: query!,
+            revision: targetRevision,
             error: response.status === 400 ? data.error : "查询失败",
             auth: [401, 403].includes(response.status),
           });
       } catch {
-        if (!signal.aborted) setResult({ query, error: "无法加载日报质量记录" });
+        if (!signal.aborted) setResult({ query: query!, revision: targetRevision, error: "无法加载日报质量记录" });
       }
     }
     void load();
     return () => controller.abort();
-  }, [query, retry]);
-  if (result?.query !== query)
+  }, [query, targetRevision]);
+  const current = query != null && result?.query === query ? result : undefined;
+  const loading = query != null && (result?.query !== query || result.revision !== targetRevision);
+  return {
+    data: current?.data,
+    state: current,
+    loading,
+    reload: () => {
+      if (loading) return;
+      setRetry((n) => n + 1);
+    },
+  };
+}
+
+/** Loading, permission and error states shared by every quality request. */
+export function Pending<T>({ loaded }: { loaded: ReturnType<typeof useQuality<T>> }) {
+  const { state, loading, reload } = loaded;
+  if (!state || loading)
     return (
       <p role="status" className={styles.loading}>
         正在加载…
       </p>
     );
-  if (result.auth)
+  if (state.auth)
     return (
       <EmptyState>
         <span role="alert">
@@ -128,25 +150,32 @@ export function Query<T>({ query, children }: { query: string; children: (data: 
         </span>
       </EmptyState>
     );
-  if (result.data === undefined)
-    return (
-      <EmptyState
-        action={
-          <Button
-            size="sm"
-            onClick={() => {
-              setResult(undefined);
-              setRetry(retry + 1);
-            }}
-          >
-            重试
-          </Button>
-        }
-      >
-        <span role="alert">{result.error}</span>
-      </EmptyState>
-    );
-  return children(result.data);
+  return (
+    <EmptyState
+      action={
+        <Button size="sm" onClick={reload}>
+          重试
+        </Button>
+      }
+    >
+      <span role="alert">{state.error}</span>
+    </EmptyState>
+  );
+}
+
+export function Query<T>({ query, children }: { query: string; children: (data: T) => ReactNode }) {
+  const loaded = useQuality<T>(query);
+  return loaded.data === undefined ? <Pending loaded={loaded} /> : children(loaded.data);
+}
+
+/** Title on the left, light outlined actions on the right, as in the other admin panels. */
+export function Header({ title, children }: { title: string; children?: ReactNode }) {
+  return (
+    <div className="flex flex-wrap items-start justify-between gap-3">
+      <h2 className="text-lg font-semibold text-[var(--foreground)]">{title}</h2>
+      {children && <div className="flex flex-wrap items-center gap-2">{children}</div>}
+    </div>
+  );
 }
 
 export function Pager({
@@ -222,28 +251,35 @@ export function Inspector({
   children,
   className,
   wide,
+  renderTrigger,
 }: {
   title: string;
   trigger?: ReactNode;
   className?: string;
   wide?: boolean;
+  /** Custom opener, e.g. a header Button; it receives the open callback. */
+  renderTrigger?: (open: () => void) => ReactNode;
   children: (close: () => void) => ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const close = () => setOpen(false);
   return (
     <>
-      <button
-        type="button"
-        aria-haspopup="dialog"
-        className={className ?? styles.link}
-        onClick={(event) => {
-          event.currentTarget.focus({ preventScroll: true });
-          setOpen(true);
-        }}
-      >
-        {trigger ?? title}
-      </button>
+      {renderTrigger ? (
+        renderTrigger(() => setOpen(true))
+      ) : (
+        <button
+          type="button"
+          aria-haspopup="dialog"
+          className={className ?? styles.link}
+          onClick={(event) => {
+            event.currentTarget.focus({ preventScroll: true });
+            setOpen(true);
+          }}
+        >
+          {trigger ?? title}
+        </button>
+      )}
       {open &&
         createPortal(
           <div className={styles.root}>

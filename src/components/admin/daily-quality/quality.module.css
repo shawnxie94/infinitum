@@ -25,77 +25,16 @@
   padding: 24px 0;
 }
 
-/* Page frame */
-.head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  min-height: 36px;
-  margin-bottom: 20px;
-}
-.root .date {
-  width: 156px;
-}
-.toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 12px;
-  margin-bottom: 12px;
-}
 .pills {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
-}
-.count {
-  margin-left: 6px;
-  font-weight: 600;
-}
-.scope {
-  width: 200px;
-  max-width: 100%;
-}
-.tools {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  margin-left: auto;
-}
-.root .toggled {
-  background: var(--accent-soft);
-  color: var(--accent-strong);
-}
-.filters {
-  display: grid;
-  grid-template-columns: minmax(0, 1.6fr) minmax(0, 0.6fr) minmax(0, 1fr) minmax(0, 1fr);
-  gap: 8px;
-  align-items: center;
-  padding: 12px;
-  margin-bottom: 12px;
-  background: var(--bg-muted);
-  border-radius: 2px;
 }
 .notice {
   display: flex;
   align-items: center;
   gap: 12px;
   margin-bottom: 12px;
-}
-.actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: 4px 20px;
-}
-.root > .actions {
-  justify-content: flex-start;
-  margin-top: 20px;
-  padding-top: 12px;
-  border-top: 1px solid var(--line);
 }
 .link {
   color: var(--accent-strong);
@@ -405,14 +344,6 @@
 }
 
 /* Trend */
-.range {
-  width: 120px;
-}
-.root .dates {
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
-  max-width: 420px;
-  margin-left: auto;
-}
 .aside {
   margin-left: auto;
 }
@@ -451,12 +382,16 @@
   border-radius: 2px;
   cursor: pointer;
 }
-.chart button:is(:hover, :focus-visible, [data-selected="true"]) {
+.chart button:not(:disabled):is(:hover, :focus-visible) {
   background: var(--bg-muted);
   color: var(--foreground);
 }
-.chart button[data-selected="true"] {
-  font-weight: 600;
+.chart button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.chart button:disabled {
+  cursor: default;
 }
 .chart[data-week="true"] button {
   flex-basis: 0;
@@ -510,15 +445,6 @@
 }
 
 @media (max-width: 640px) {
-  .root .date {
-    width: 140px;
-  }
-  .filters {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  }
-  .filters > :first-child {
-    grid-column: 1 / -1;
-  }
   .listHead {
     display: none;
   }
@@ -527,26 +453,9 @@
     gap: 6px;
     padding: 12px 4px;
   }
-  .range {
-    width: 112px;
-  }
-  .root .toolbar .pills {
-    display: grid;
-    grid-auto-flow: column;
-    grid-auto-columns: minmax(0, 1fr);
-    width: 100%;
-  }
-  .root .toolbar .pills > button {
-    padding-inline: 4px !important;
-    font-size: 13px;
-    white-space: nowrap;
-  }
   .aside {
     flex-basis: 100%;
     margin-left: 0;
-  }
-  .root .dates {
-    max-width: none;
   }
   .stats {
     grid-template-columns: repeat(3, minmax(0, 1fr));
