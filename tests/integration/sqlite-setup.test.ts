@@ -1220,10 +1220,11 @@ describe("sqlite setup", () => {
           'service_access_tokens_caller_createdAt_id_idx',
           'service_access_tokens_revokedAt_expiresAt_createdAt_id_idx',
           'service_access_tokens_createdAt_id_idx',
+          'service_access_tokens_expiresAt_id_idx',
           'service_access_tokens_lastUsedAt_id_idx'
         )`,
       ),
-    ).toBe("5");
+    ).toBe("6");
 
     const freshSortPlan = runSqlite(
       freshDbPath,
@@ -1261,10 +1262,11 @@ describe("sqlite setup", () => {
           'service_access_tokens_caller_createdAt_id_idx',
           'service_access_tokens_revokedAt_expiresAt_createdAt_id_idx',
           'service_access_tokens_createdAt_id_idx',
+          'service_access_tokens_expiresAt_id_idx',
           'service_access_tokens_lastUsedAt_id_idx'
         )`,
       ),
-    ).toBe("5");
+    ).toBe("6");
     expect(runSqlite(legacyDbPath, `SELECT "name" FROM "sources" WHERE "id" = 'source-token-upgrade'`)).toBe("Keep Source");
 
     // Insert synthetic token rows and verify re-entrant upgrade keeps rows and avoids TEMP B-TREE
@@ -1291,6 +1293,20 @@ describe("sqlite setup", () => {
     );
     expect(upgradedSortPlan).toContain("service_access_tokens_createdAt_id_idx");
     expect(upgradedSortPlan).not.toContain("TEMP B-TREE");
+
+    const expiresSortPlan = runSqlite(
+      legacyDbPath,
+      `EXPLAIN QUERY PLAN SELECT "id", "expiresAt" FROM "service_access_tokens" ORDER BY "expiresAt" ASC, "id" ASC LIMIT 20 OFFSET 0;`,
+    );
+    expect(expiresSortPlan).toContain("service_access_tokens_expiresAt_id_idx");
+    expect(expiresSortPlan).not.toContain("TEMP B-TREE");
+
+    const lastUsedSortPlan = runSqlite(
+      legacyDbPath,
+      `EXPLAIN QUERY PLAN SELECT "id", "lastUsedAt" FROM "service_access_tokens" ORDER BY "lastUsedAt" DESC, "id" DESC LIMIT 20 OFFSET 0;`,
+    );
+    expect(lastUsedSortPlan).toContain("service_access_tokens_lastUsedAt_id_idx");
+    expect(lastUsedSortPlan).not.toContain("TEMP B-TREE");
   }, 30_000);
 
 });

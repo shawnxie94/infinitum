@@ -1089,6 +1089,7 @@ model ServiceAccessToken {
   @@index([caller, createdAt, id])
   @@index([revokedAt, expiresAt, createdAt, id])
   @@index([createdAt, id])
+  @@index([expiresAt, id])
   @@index([lastUsedAt, id])
   @@map("service_access_tokens")
 }

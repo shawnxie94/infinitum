@@ -114,7 +114,7 @@ export function resolveTokenStatus(
 }
 
 export function serializeServiceAccessToken(
-  row: ServiceAccessToken,
+  row: Omit<ServiceAccessToken, "tokenHash">,
   now = new Date(),
 ): ServiceAccessTokenDTO {
   return {
@@ -279,9 +279,9 @@ function buildOrderBy(sort: string | null | undefined): Prisma.ServiceAccessToke
     case "created_asc":
       return [{ createdAt: "asc" }, { id: "asc" }];
     case "expires_asc":
-      return [{ expiresAt: "asc" }, { createdAt: "desc" }, { id: "desc" }];
+      return [{ expiresAt: "asc" }, { id: "asc" }];
     case "last_used_desc":
-      return [{ lastUsedAt: "desc" }, { createdAt: "desc" }, { id: "desc" }];
+      return [{ lastUsedAt: "desc" }, { id: "desc" }];
     case "created_desc":
     default:
       return [{ createdAt: "desc" }, { id: "desc" }];
@@ -298,19 +298,25 @@ export async function listServiceAccessTokens(input: ListServiceAccessTokensInpu
     throw new ServiceTokenValidationError("搜索关键词过长。");
   }
 
-  const where: Prisma.ServiceAccessTokenWhereInput = {
-    ...buildStatusWhere(input.status, now),
-    ...(caller ? { caller } : {}),
-    ...(search
-      ? {
-          OR: [
-            { caller: { contains: search } },
-            { name: { contains: search } },
-            { tokenPrefix: { contains: search } },
-          ],
-        }
-      : {}),
-  };
+  const whereClauses: Prisma.ServiceAccessTokenWhereInput[] = [];
+  const statusWhere = buildStatusWhere(input.status, now);
+  if (Object.keys(statusWhere).length > 0) {
+    whereClauses.push(statusWhere);
+  }
+  if (caller) {
+    whereClauses.push({ caller });
+  }
+  if (search) {
+    whereClauses.push({
+      OR: [
+        { caller: { contains: search } },
+        { name: { contains: search } },
+        { tokenPrefix: { contains: search } },
+      ],
+    });
+  }
+  const where: Prisma.ServiceAccessTokenWhereInput =
+    whereClauses.length > 0 ? { AND: whereClauses } : {};
 
   const orderBy = buildOrderBy(input.sort);
 
@@ -331,6 +337,18 @@ export async function listServiceAccessTokens(input: ListServiceAccessTokensInpu
     orderBy,
     skip,
     take: pageSize,
+    select: {
+      id: true,
+      caller: true,
+      name: true,
+      tokenPrefix: true,
+      scopesJson: true,
+      expiresAt: true,
+      revokedAt: true,
+      lastUsedAt: true,
+      createdAt: true,
+      updatedAt: true,
+    },
   });
 
   return {

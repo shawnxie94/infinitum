@@ -123,6 +123,7 @@ function applyRuntimeSqliteObjects() {
     ["sources", "sources_updatedAt_id_idx"],
     ["source_groups", "source_groups_updatedAt_id_idx"],
     ["service_access_tokens", "service_access_tokens_createdAt_id_idx"],
+    ["service_access_tokens", "service_access_tokens_expiresAt_id_idx"],
   ]) {
     if (tableExists(tableName) && !indexStatsExist(indexName)) {
       runSqlite([dbPath], {
@@ -925,6 +926,7 @@ function applyAdditiveSchemaUpgrades() {
       CREATE INDEX IF NOT EXISTS "service_access_tokens_caller_createdAt_id_idx" ON "service_access_tokens"("caller", "createdAt", "id");
       CREATE INDEX IF NOT EXISTS "service_access_tokens_revokedAt_expiresAt_createdAt_id_idx" ON "service_access_tokens"("revokedAt", "expiresAt", "createdAt", "id");
       CREATE INDEX IF NOT EXISTS "service_access_tokens_createdAt_id_idx" ON "service_access_tokens"("createdAt", "id");
+      CREATE INDEX IF NOT EXISTS "service_access_tokens_expiresAt_id_idx" ON "service_access_tokens"("expiresAt", "id");
       CREATE INDEX IF NOT EXISTS "service_access_tokens_lastUsedAt_id_idx" ON "service_access_tokens"("lastUsedAt", "id");
     `,
   });

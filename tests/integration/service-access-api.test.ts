@@ -835,6 +835,52 @@ describe("Service Access Token & Protected Bot Read-Only REST APIs", () => {
     }
     expect(seenTokenIds.size).toBe(115);
 
+    // Combine status=active with search: expired and revoked tokens matching search must be excluded
+    await prisma.serviceAccessToken.createMany({
+      data: [
+        {
+          id: "tok-search-active",
+          caller: "caller-combo",
+          name: "ComboFilter Match Active",
+          tokenPrefix: "inf_pat_cm01...0001",
+          tokenHash: "hash-combo-active",
+          scopesJson: '["news:read"]',
+          expiresAt: new Date(Date.now() + 86_400_000),
+          createdAt: tiedDate,
+          updatedAt: tiedDate,
+        },
+        {
+          id: "tok-search-expired",
+          caller: "caller-combo",
+          name: "ComboFilter Match Expired",
+          tokenPrefix: "inf_pat_cm02...0002",
+          tokenHash: "hash-combo-expired",
+          scopesJson: '["news:read"]',
+          expiresAt: new Date(Date.now() - 86_400_000),
+          createdAt: tiedDate,
+          updatedAt: tiedDate,
+        },
+        {
+          id: "tok-search-revoked",
+          caller: "caller-combo",
+          name: "ComboFilter Match Revoked",
+          tokenPrefix: "inf_pat_cm03...0003",
+          tokenHash: "hash-combo-revoked",
+          scopesJson: '["news:read"]',
+          revokedAt: new Date(),
+          createdAt: tiedDate,
+          updatedAt: tiedDate,
+        },
+      ],
+    });
+    const comboRes = await adminListTokens(
+      new Request("http://localhost/api/admin/settings/access-tokens?status=active&search=ComboFilter&page=1&pageSize=10"),
+    );
+    expect(comboRes.status).toBe(200);
+    const comboBody = await comboRes.json();
+    expect(comboBody.pagination.total).toBe(1);
+    expect(comboBody.tokens.map((t: { id: string }) => t.id)).toEqual(["tok-search-active"]);
+
     // 2. Large sources dataset (105 sources with identical timestamps) -> physical paging with stable sort
     const { plaintextToken: fullToken } = await createServiceAccessToken({
       caller: "synthetic-paging",
