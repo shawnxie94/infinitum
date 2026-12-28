@@ -1200,4 +1200,97 @@ describe("sqlite setup", () => {
     expect(runSqlite(dbPath, `SELECT "weight" || '|' || "isPrimary" FROM "sources" WHERE "id" = 'source-weight-legacy'`)).toBe("180|1");
   }, 30_000);
 
+  it("initializes and idempotently upgrades service_access_tokens with physical-sort indexes", () => {
+    const tempDir = mkdtempSync(path.join(os.tmpdir(), "infinitum-sqlite-service-tokens-"));
+    const freshDbPath = path.join(tempDir, "fresh-tokens.db");
+    const legacyDbPath = path.join(tempDir, "legacy-tokens.db");
+    tempDirs.push(tempDir);
+
+    // 1. Fresh DB initialization
+    execFileSync("node", ["scripts/setup-sqlite.mjs", freshDbPath, "--reset"], {
+      cwd: process.cwd(),
+      encoding: "utf8",
+    });
+    expect(runSqlite(freshDbPath, `SELECT COUNT(*) FROM "sqlite_master" WHERE type = 'table' AND name = 'service_access_tokens'`)).toBe("1");
+    expect(
+      runSqlite(
+        freshDbPath,
+        `SELECT COUNT(*) FROM "sqlite_master" WHERE type = 'index' AND name IN (
+          'service_access_tokens_tokenHash_key',
+          'service_access_tokens_caller_createdAt_id_idx',
+          'service_access_tokens_revokedAt_expiresAt_createdAt_id_idx',
+          'service_access_tokens_createdAt_id_idx',
+          'service_access_tokens_lastUsedAt_id_idx'
+        )`,
+      ),
+    ).toBe("5");
+
+    const freshSortPlan = runSqlite(
+      freshDbPath,
+      `EXPLAIN QUERY PLAN SELECT "id", "createdAt" FROM "service_access_tokens" ORDER BY "createdAt" DESC, "id" DESC LIMIT 20 OFFSET 0;`,
+    );
+    expect(freshSortPlan).toContain("service_access_tokens_createdAt_id_idx");
+    expect(freshSortPlan).not.toContain("TEMP B-TREE");
+
+    // 2. Legacy DB without service_access_tokens table + existing business data
+    execFileSync("node", ["scripts/setup-sqlite.mjs", legacyDbPath, "--reset"], {
+      cwd: process.cwd(),
+      encoding: "utf8",
+    });
+    runSqlite(
+      legacyDbPath,
+      `
+      DROP TABLE "service_access_tokens";
+      INSERT INTO "sources" ("id", "name", "rssUrl", "siteUrl", "enabled", "createdAt", "updatedAt")
+        VALUES ('source-token-upgrade', 'Keep Source', 'https://keep.example.com/feed.xml', 'https://keep.example.com', 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+      `,
+    );
+    expect(runSqlite(legacyDbPath, `SELECT COUNT(*) FROM "sqlite_master" WHERE type = 'table' AND name = 'service_access_tokens'`)).toBe("0");
+
+    // First upgrade creates table and all 5 indexes while preserving existing data
+    execFileSync("node", ["scripts/setup-sqlite.mjs", legacyDbPath], {
+      cwd: process.cwd(),
+      encoding: "utf8",
+    });
+    expect(runSqlite(legacyDbPath, `SELECT COUNT(*) FROM "sqlite_master" WHERE type = 'table' AND name = 'service_access_tokens'`)).toBe("1");
+    expect(
+      runSqlite(
+        legacyDbPath,
+        `SELECT COUNT(*) FROM "sqlite_master" WHERE type = 'index' AND name IN (
+          'service_access_tokens_tokenHash_key',
+          'service_access_tokens_caller_createdAt_id_idx',
+          'service_access_tokens_revokedAt_expiresAt_createdAt_id_idx',
+          'service_access_tokens_createdAt_id_idx',
+          'service_access_tokens_lastUsedAt_id_idx'
+        )`,
+      ),
+    ).toBe("5");
+    expect(runSqlite(legacyDbPath, `SELECT "name" FROM "sources" WHERE "id" = 'source-token-upgrade'`)).toBe("Keep Source");
+
+    // Insert synthetic token rows and verify re-entrant upgrade keeps rows and avoids TEMP B-TREE
+    runSqlite(
+      legacyDbPath,
+      `
+      INSERT INTO "service_access_tokens" ("id", "caller", "name", "tokenPrefix", "tokenHash", "scopesJson", "createdAt", "updatedAt")
+      VALUES
+        ('tok-1', 'synthetic-bot', 'Token 1', 'inf_pat_aaaa...1111', 'hash-1', '["news:read"]', '2026-06-01T00:00:00.000Z', '2026-06-01T00:00:00.000Z'),
+        ('tok-2', 'synthetic-bot', 'Token 2', 'inf_pat_bbbb...2222', 'hash-2', '["daily:read"]', '2026-06-02T00:00:00.000Z', '2026-06-02T00:00:00.000Z');
+      `,
+    );
+
+    execFileSync("node", ["scripts/setup-sqlite.mjs", legacyDbPath], {
+      cwd: process.cwd(),
+      encoding: "utf8",
+    });
+    expect(runSqlite(legacyDbPath, `SELECT COUNT(*) FROM "service_access_tokens"`)).toBe("2");
+    expect(runSqlite(legacyDbPath, `SELECT "caller" || '|' || "scopesJson" FROM "service_access_tokens" WHERE "id" = 'tok-1'`)).toBe('synthetic-bot|["news:read"]');
+
+    const upgradedSortPlan = runSqlite(
+      legacyDbPath,
+      `EXPLAIN QUERY PLAN SELECT "id", "createdAt" FROM "service_access_tokens" ORDER BY "createdAt" DESC, "id" DESC LIMIT 20 OFFSET 0;`,
+    );
+    expect(upgradedSortPlan).toContain("service_access_tokens_createdAt_id_idx");
+    expect(upgradedSortPlan).not.toContain("TEMP B-TREE");
+  }, 30_000);
+
 });

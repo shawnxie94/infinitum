@@ -76,6 +76,10 @@ vi.mock("@/components/admin/admin-settings-panel", () => ({
   ),
 }));
 
+vi.mock("@/components/admin/service-access-tokens-panel", () => ({
+  ServiceAccessTokensPanel: () => <div>服务访问令牌面板</div>,
+}));
+
 import { AdminPageClient } from "@/components/admin/admin-page-client";
 
 function buildInitialSettings(): AdminSettingsSnapshot {
@@ -210,6 +214,34 @@ describe("AdminPageClient", () => {
       expect(screen.getByText("设置模块")).toBeInTheDocument();
     });
     expect(screen.getByText("设置面板:task-ingestion")).toBeInTheDocument();
+  });
+
+  it("restores and navigates to the access-tokens settings section", async () => {
+    const user = userEvent.setup();
+    searchParamsState.value = "tab=settings&section=access-tokens";
+
+    const { unmount } = renderAdminPageClient();
+
+    await waitFor(() => {
+      expect(screen.getByText("服务访问令牌面板")).toBeInTheDocument();
+    });
+    expect(screen.getByRole("button", { name: "访问令牌" })).toBeInTheDocument();
+    unmount();
+
+    searchParamsState.value = "tab=settings&section=ai&view=model-api";
+    renderAdminPageClient();
+
+    await waitFor(() => {
+      expect(screen.getByText("设置面板:ai-model-api")).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole("button", { name: "访问令牌" }));
+    expect(screen.getByText("服务访问令牌面板")).toBeInTheDocument();
+    expect(replaceStateSpy).toHaveBeenLastCalledWith(
+      null,
+      "",
+      "/admin?tab=settings&section=access-tokens",
+    );
   });
 
   it("restores the content extraction settings section from the url query", async () => {
