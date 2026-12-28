@@ -17,49 +17,62 @@ describe("ServiceAccessTokensPanel", () => {
     vi.unstubAllGlobals();
   });
 
-  it("renders paginated token list, creates a token with one-time masked reveal, and revokes it", async () => {
+  it("reuses shared filters, deduplicates identical caller/name, shows details on demand, creates with masked reveal, and revokes", async () => {
     const user = userEvent.setup();
-    const activeToken = {
+    const sameNameToken = {
       id: "tok-1",
       caller: "report-reader",
-      name: "日报质量复核",
+      name: "report-reader",
       tokenPrefix: "inf_pat_Ab12...Yz90",
       scopes: ["quality:read", "daily:read"],
       status: "active",
       expiresAt: "2027-03-28T00:00:00.000Z",
-      revokedAt: null,
-      lastUsedAt: null,
+      revokedAt: null as string | null,
+      lastUsedAt: "2026-12-28T09:30:00.000Z" as string | null,
       createdAt: "2026-12-28T08:00:00.000Z",
       updatedAt: "2026-12-28T08:00:00.000Z",
     };
 
     const createdToken = {
       id: "tok-2",
-      caller: "reader-bot",
-      name: "资讯机器人",
+      caller: "digest-sync",
+      name: "资讯同步",
       tokenPrefix: "inf_pat_Xy34...Mn78",
       scopes: ["news:read"],
       status: "active",
       expiresAt: "2027-03-28T00:00:00.000Z",
-      revokedAt: null,
-      lastUsedAt: null,
+      revokedAt: null as string | null,
+      lastUsedAt: null as string | null,
       createdAt: "2026-12-28T09:00:00.000Z",
       updatedAt: "2026-12-28T09:00:00.000Z",
     };
 
-    let listState: Array<
-      Omit<typeof activeToken, "revokedAt"> & { revokedAt: string | null }
-    > = [activeToken];
+    let listState = [sameNameToken];
 
     fetchMock.mockImplementation(async (input, init) => {
       const url = typeof input === "string" ? input : input.toString();
       const method = init?.method ?? "GET";
 
       if (url.startsWith("/api/admin/settings/access-tokens?") && method === "GET") {
+        const parsed = new URL(url, "http://localhost");
+        const status = parsed.searchParams.get("status");
+        const search = parsed.searchParams.get("search")?.toLowerCase() ?? "";
+        const filtered = listState.filter((item) => {
+          if (status && status !== "all" && item.status !== status) return false;
+          if (
+            search &&
+            !item.name.toLowerCase().includes(search) &&
+            !item.caller.toLowerCase().includes(search) &&
+            !item.tokenPrefix.toLowerCase().includes(search)
+          ) {
+            return false;
+          }
+          return true;
+        });
         return new Response(
           JSON.stringify({
-            tokens: listState,
-            pagination: { page: 1, pageSize: 10, total: listState.length, totalPages: 1 },
+            tokens: filtered,
+            pagination: { page: 1, pageSize: 10, total: filtered.length, totalPages: 1 },
             summary: {
               total: listState.length,
               active: listState.filter((t) => t.status === "active").length,
@@ -103,36 +116,54 @@ describe("ServiceAccessTokensPanel", () => {
       </ToastProvider>,
     );
 
-    expect(await screen.findByText("日报质量复核")).toBeInTheDocument();
-    expect(screen.getByText("inf_pat_Ab12...Yz90")).toBeInTheDocument();
+    // Identical caller & name appears once, secondary prefix is hidden until detail modal opens
+    expect(await screen.findAllByText("report-reader")).toHaveLength(1);
+    expect(screen.queryByText("inf_pat_Ab12...Yz90")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "筛选" })).not.toBeInTheDocument();
 
-    // Open create modal
-    await user.click(screen.getByRole("button", { name: /新建令牌/ }));
-    const createDialog = screen.getByRole("dialog", { name: "新建服务访问令牌" });
-    await user.type(within(createDialog).getByLabelText(/调用方/), "reader-bot");
-    await user.type(within(createDialog).getByLabelText(/令牌名称/), "资讯机器人");
-    await user.click(screen.getByLabelText(/资讯只读/));
-    await user.click(screen.getByRole("button", { name: "创建" }));
+    // Open on-demand detail modal to inspect masked prefix and timestamps
+    await user.click(screen.getByRole("button", { name: "查看详情：report-reader" }));
+    const detailDialog = screen.getByRole("dialog", { name: "令牌详情" });
+    expect(within(detailDialog).getByText("inf_pat_Ab12...Yz90")).toBeInTheDocument();
+    await user.click(within(detailDialog).getAllByRole("button", { name: "关闭" }).at(-1)!);
 
-    // One-time reveal modal defaults to masked view until toggled
-    expect(await screen.findByText("保存访问令牌")).toBeInTheDocument();
-    expect(screen.getByTestId("created-token-value").textContent).toContain("已隐藏");
+    // Test labeled FilterSelect + 清空筛选
+    const clearBtn = screen.getByRole("button", { name: "清空筛选" });
+    expect(clearBtn).toBeDisabled();
+    await user.selectOptions(screen.getByLabelText("令牌状态"), "revoked");
+    expect(await screen.findByText("暂无匹配的访问令牌。")).toBeInTheDocument();
+    expect(clearBtn).toBeEnabled();
+    await user.click(clearBtn);
+    expect(await screen.findByText("report-reader")).toBeInTheDocument();
+
+    // Open create modal: verify neutral placeholder & concise Chinese scope labels without technical IDs
+    await user.click(screen.getByRole("button", { name: "+ 新建令牌" }));
+    const createDialog = screen.getByRole("dialog", { name: "新建访问令牌" });
+    const callerField = within(createDialog).getByLabelText(/调用方/);
+    expect(callerField).toHaveAttribute("placeholder", "例如 report-reader");
+    expect(within(createDialog).queryByText("news:read")).not.toBeInTheDocument();
+    await user.type(callerField, "digest-sync");
+    await user.type(within(createDialog).getByLabelText("名称"), "资讯同步");
+    await user.click(within(createDialog).getByLabelText("资讯与速览"));
+    await user.click(within(createDialog).getByRole("button", { name: "创建" }));
+
+    // Reveal modal shows masked value by default, never exposes plaintext until toggled
+    const tokenEl = await screen.findByTestId("created-token-value");
+    expect(tokenEl.textContent).toContain("inf_pat_Xy34...Mn78");
+    expect(tokenEl.textContent).not.toContain("FAKE_TEST_SECRET_VALUE");
+
     await user.click(screen.getByRole("button", { name: "显示令牌" }));
-    expect(screen.getByTestId("created-token-value").textContent).toBe(
-      "inf_pat_Xy34_FAKE_TEST_SECRET_VALUE_Mn78",
-    );
+    expect(tokenEl.textContent).toBe("inf_pat_Xy34_FAKE_TEST_SECRET_VALUE_Mn78");
 
-    // Closing clears plaintext
     await user.click(screen.getByRole("button", { name: "我已保存" }));
-    await waitFor(() => {
-      expect(screen.queryByText("保存访问令牌")).not.toBeInTheDocument();
-    });
-    expect(screen.queryByText("inf_pat_Xy34_FAKE_TEST_SECRET_VALUE_Mn78")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("created-token-value")).not.toBeInTheDocument();
 
-    // Revoke newly created token
-    const revokeButtons = screen.getAllByRole("button", { name: "撤销" });
-    await user.click(revokeButtons[0]!);
-    expect(await screen.findByText("确认撤销令牌")).toBeInTheDocument();
+    // Distinct caller & name both appear on card
+    expect(screen.getByText("资讯同步")).toBeInTheDocument();
+    expect(screen.getByText("digest-sync")).toBeInTheDocument();
+
+    // Revoke the newly created token via right-side icon button
+    await user.click(screen.getByRole("button", { name: "撤销令牌：资讯同步" }));
     await user.click(screen.getByRole("button", { name: "确认撤销" }));
 
     await waitFor(() => {

@@ -14,7 +14,7 @@
 
 登录管理后台，进入 **设置 → 访问令牌**（`/admin?tab=settings&section=access-tokens`）：
 
-1. 点击 **新建令牌**，填写调用方标识（如 `report-reader`、`mcp-client`）与可选名称。
+1. 点击 **+ 新建令牌**，填写调用方标识（如 `report-reader`、`mcp-client`）与可选名称。
 2. 按最小权限原则勾选所需的只读作用域（scope）：
 
 | Scope | 说明 | 允许的 MCP 工具 | 允许的受保护 REST 接口 |
