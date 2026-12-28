@@ -372,10 +372,40 @@ describe("daily quality projection", () => {
     expect(await query("candidates", "number=1")).toMatchObject({
       total: 1, items: [{ citation: "linked", evidence: { sources: [expect.anything(), expect.anything()] } }],
     });
+    for (const [filter, total] of [
+      ["top=1", 10], ["top=1&citation=not_cited", 8], ["cited=1", 2], ["hot=1", 0],
+      ["q=equal&top=1&sort=relevance&page=2&pageSize=5", 10],
+    ] as const) {
+      expect(await query("candidates", filter)).toMatchObject({ total });
+    }
+    expect(await query("candidates", "top=1&pageSize=10&page=2")).toMatchObject({ items: [] });
     const other = await prisma.dailyReport.create({ data: { ...data, date: "2025-03-23", status: "published" } });
     await projectReport(other.date, true);
     expect(await queryDailyQuality(new URLSearchParams("view=candidates&date=2025-03-23&number=1")))
       .toMatchObject({ items: [{ number: 1, citation: "missing_source", evidence: { sources: [] } }] });
+    expect(await query("day", "id=legacy:" + other.id)).toMatchObject({ missing: true });
+    const candidates = JSON.parse(data.candidateSnapshot).slice(0, 4);
+    const assessments = [
+      [90, true, "new"], [99, false, "new"], [99, true, "duplicate"], [89, true, "follow_up"],
+    ].map(([relevanceScore, isWorthReading, historyDecision], i) => ({
+      candidateId: i + 1, relevanceScore, isWorthReading, historyDecision, suggestedBlockKey: "hot-topics",
+    }));
+    const entries = candidates.map((c: { id: number }, i: number) => ({
+      ...c, number: c.id, rank: i + 1, channelId: i === 1 ? "other" : "main",
+    }));
+    await prisma.dailyReport.update({ where: { id: other.id }, data: {
+      candidateSnapshot: JSON.stringify({ candidates, quality: {
+        assessments, pool: { entries, rejected: [], history: [] }, config: { minRelevanceScore: 0 },
+      } }),
+    } });
+    await projectReport(other.date, true);
+    for (const [filter, number, channelRank] of [["hot=1", 1, 1], ["review=1", 3, 2], ["stage=assess_rejected", 2, 1]] as const) {
+      expect(await queryDailyQuality(new URLSearchParams(`view=candidates&date=${other.date}&${filter}`)))
+        .toMatchObject({ total: 1, items: [{ number, evidence: { channelRank } }] });
+    }
+    expect(await queryDailyQuality(new URLSearchParams("view=trend&from=2025-03-22&to=2025-03-23")))
+      .toMatchObject({ sums: { topNumerator: 4, topDenominator: 14, hotNumerator: 1, hotDenominator: 1 },
+        knownDays: { hotNumerator: 1 }, points: [{ threshold: null }, { threshold: 0 }] });
     await prisma.dailyReport.delete({ where: { id: other.id } });
     expect(await query("day")).toMatchObject({ effective: true, totals: { hot: null, pool: null, passed: null } });
     expect(await query("candidates", "q=equal&sort=relevance&page=2&pageSize=100")).toMatchObject({

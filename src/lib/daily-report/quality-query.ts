@@ -4,9 +4,20 @@ import { parseTaskAiCallBreakdownJson } from "@/lib/tasks/ai-usage-contracts";
 import { parseTaskStageTimingsJson, parseTaskTimelineJson } from "@/lib/tasks/json-contracts";
 import { getTodayDailyReportDate, normalizeDailyReportDate } from "./date";
 import { DAILY_REPORT_TIMEZONE } from "./types";
-import type { buildQualityTrace } from "./quality-trace";
+import type { TaskAiUsageSnapshot } from "@/lib/tasks/ai-usage";
+import type { QualityEvidence, buildQualityTrace } from "./quality-trace";
 
 type Totals = ReturnType<typeof buildQualityTrace>["totals"];
+type Metadata = Omit<ReturnType<typeof buildQualityTrace>["metadata"], "usage"> & {
+  model?: string; template?: string; pipeline?: string; action?: string; reason?: string;
+  usage?: TaskAiUsageSnapshot;
+};
+type TrendRow = {
+  date: string; totals: string | null; template: string | null; model: string | null;
+  pipeline: string | null; signature: string | null; reviewModel: string | null;
+  duration: number | null; calls: number | null;
+  lookback: number | null; threshold: number | null; capacity: number | null;
+};
 const DAY = 86400000;
 
 export class QualityQueryError extends Error {}
@@ -30,9 +41,18 @@ async function trend(params: URLSearchParams) {
   const span = (Date.parse(to) - Date.parse(from)) / DAY + 1;
   if (span < 1 || span > 180) throw new QualityQueryError("日期范围应为 1 至 180 天");
   // One compact aggregate per day. No historical revisions, candidate payloads or task checkpoints.
-  const series = await prisma.$queryRaw<Array<{ date: string; totals: string | null }>>`
-    SELECT r.date, q.totals FROM daily_reports r LEFT JOIN daily_quality q
+  const series = await prisma.$queryRaw<TrendRow[]>`
+    SELECT r.date, q.totals, json_extract(q.metadata,'$.template') AS template,
+      json_extract(q.metadata,'$.model') AS model, json_extract(q.metadata,'$.pipeline') AS pipeline,
+      json_extract(q.metadata,'$.config.generationSignature') AS signature,
+      json_extract(q.metadata,'$.config.reviewModel') AS reviewModel,
+      CAST(json_extract(q.metadata,'$.config.recentTopicLookbackDays') AS REAL) AS lookback,
+      CAST(json_extract(q.metadata,'$.config.minRelevanceScore') AS REAL) AS threshold,
+      CAST(json_extract(q.metadata,'$.config.maxTotal') AS REAL) AS capacity,
+      CAST(t.finishedAt - t.startedAt AS REAL) AS duration,
+      CAST(t.aiCallCountActual AS REAL) AS calls FROM daily_reports r LEFT JOIN daily_quality q
       ON q.id = coalesce('revision:' || r.currentRevisionId, 'legacy:' || r.id) AND q.reportId = r.id
+    LEFT JOIN background_task_runs t ON t.id = q.taskRunId
     WHERE r.status='published' AND r.timezone=${DAILY_REPORT_TIMEZONE} AND r.date BETWEEN ${from} AND ${to}
     ORDER BY r.date ASC, r.timezone ASC LIMIT ${span}`;
   const runs = await prisma.backgroundTaskRun.groupBy({
@@ -42,7 +62,7 @@ async function trend(params: URLSearchParams) {
   const outcomes = await prisma.dailyQuality.groupBy({
     by: ["outcome"], where: { date: { gte: from, lte: to }, reportId: null }, _count: true,
   });
-  const points = series.map(s => ({ date: s.date, totals: s.totals ? JSON.parse(s.totals) as Totals : null }));
+  const points = series.map(({ totals, ...point }) => ({ ...point, totals: totals ? JSON.parse(totals) as Totals : null }));
   const sums: Record<string, number> = {};
   const knownDays: Record<string, number> = {};
   function add(key: string, value?: number | null) {
@@ -99,7 +119,7 @@ export async function queryDailyQuality(params: URLSearchParams) {
         aiCallCountActual: true, aiCallBreakdownJson: true, stageTimingsJson: true, taskTimelineJson: true },
     }) : null;
     return { date, id, report, ...identity, effective: current === id && report?.status === "published",
-      totals: JSON.parse(q.totals), metadata: JSON.parse(q.metadata),
+      totals: JSON.parse(q.totals) as Totals, metadata: JSON.parse(q.metadata) as Metadata,
       task: task && { status: task.status, startedAt: task.startedAt, finishedAt: task.finishedAt,
         calls: task.aiCallCountActual, stages: parseTaskStageTimingsJson(task.stageTimingsJson)
           .map(({ key, durationMs, status }) => ({ key, durationMs, status })),
@@ -112,15 +132,21 @@ export async function queryDailyQuality(params: URLSearchParams) {
   const review = params.get("review") === "1";
   const low = params.get("low") === "1";
   const minimum = params.has("minRelevance") ? integer(params.get("minRelevance"), 90, 100) : undefined;
-  if (review && low) throw new QualityQueryError("筛选条件冲突");
+  const cited = params.get("cited") === "1";
+  if (review && (low || cited)) throw new QualityQueryError("筛选条件冲突");
+  const hot = params.get("hot") === "1";
   const where: Prisma.DailyQualityCandidateWhereInput = {
+    // Both rejection decisions take precedence over every later stage in buildQualityTrace.
+    AND: hot ? { suggested: "hot-topics", relevance: { gte: 90 },
+      stage: { notIn: ["assess_duplicate", "assess_rejected"] } } : undefined,
     qualityId: id, crossDay: view === "crossDay" ? true : undefined,
+    snapshotRank: params.get("top") === "1" ? { lte: 10 } : undefined,
     title: q ? { contains: q } : undefined, stage: params.get("stage") ?? undefined,
     citation: params.get("citation") ?? (review ? "not_cited" : undefined),
     suggested: params.get("suggested") ?? undefined, clusterId: params.get("clusterId") ?? undefined,
     itemId: params.get("itemId") ?? undefined,
     number: params.has("number") ? integer(params.get("number"), 1, 2147483647) : undefined,
-    cited: low ? true : review ? false : undefined,
+    cited: low || cited ? true : review ? false : undefined,
     relevance: review || low || minimum != null
       ? { gte: review ? Math.max(90, minimum ?? 0) : minimum, lt: low ? 60 : undefined } : undefined,
   };
@@ -130,5 +156,11 @@ export async function queryDailyQuality(params: URLSearchParams) {
     prisma.dailyQualityCandidate.findMany({ where, orderBy, skip, take }),
     prisma.dailyQualityCandidate.count({ where }),
   ]);
-  return { id, date, items: items.map(row => ({ ...row, evidence: JSON.parse(row.evidence) })), total, page, pageSize: take };
+  return { id, date, items: items.map(row => ({ ...row, evidence: JSON.parse(row.evidence) as QualityEvidence })), total, page, pageSize: take };
 }
+
+type Result = Awaited<ReturnType<typeof queryDailyQuality>>;
+export type QualityTrend = Extract<Result, { points: unknown }>;
+export type QualityRuns = Extract<Result, { current: unknown }>;
+export type QualityDay = Extract<Result, { effective: boolean }>;
+export type QualityCandidates = Extract<Result, { id: string; items: unknown }>;

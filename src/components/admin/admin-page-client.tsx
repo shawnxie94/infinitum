@@ -8,6 +8,7 @@ import { AppFooter } from "@/components/ui/app-footer";
 import { ContentReviewPanel } from "@/components/admin/content-review-panel";
 import { AdminSettingsPanel } from "@/components/admin/admin-settings-panel";
 import { EventTypeSettingsPanel } from "@/components/admin/event-type-settings-panel";
+import { DailyQuality } from "./daily-quality";
 import { TaskMonitorPanel } from "@/components/admin/task-monitor-panel";
 import { IngestionDashboard } from "@/components/admin/ingestion-dashboard";
 import { ActionItemsPanel } from "@/components/admin/action-items-panel";
@@ -33,7 +34,7 @@ import type { AdminHeaderLink, AdminSettingsSnapshot, PromptConfigType } from "@
 import type { BackgroundTaskRunStatus, TaskRunSnapshot } from "@/lib/tasks/types";
 
 type PrimaryTab = "monitoring" | "settings";
-type MonitorSubSection = "action-items" | "dashboard" | "content" | "tasks";
+type MonitorSubSection = "action-items" | "dashboard" | "quality" | "content" | "tasks";
 type ContentSubSection = "filtered" | "clusters" | "splits" | "entities";
 type SettingsSection = "groups" | "sources" | "navigation" | "ai" | "content" | "tasks";
 type AISubSection = "model-api" | "prompt";
@@ -59,6 +60,7 @@ function normalizePrimaryTab(value: string | null): PrimaryTab {
 }
 
 function normalizeMonitorSubSection(value: string | null): MonitorSubSection {
+  if (value === "quality") return value;
   if (value === "dashboard") {
     return "dashboard";
   }
@@ -340,6 +342,8 @@ export function AdminPageClient({ headerLinks = [] }: { headerLinks?: AdminHeade
     params.set("tab", routeState.primaryTab);
 
     if (routeState.primaryTab === "monitoring") {
+      if (routeState.monitoringSubSection === "quality" &&
+          new URLSearchParams(window.location.search).get("section") === "quality") return;
       params.set("section", routeState.monitoringSubSection);
       if (routeState.monitoringSubSection === "content") {
         params.set("view", routeState.contentSubSection);
@@ -514,6 +518,10 @@ export function AdminPageClient({ headerLinks = [] }: { headerLinks?: AdminHeade
     // Monitoring - Action Items
     if (primaryTab === "monitoring" && monitoringSubSection === "action-items") {
       return <ActionItemsPanel />;
+    }
+
+    if (primaryTab === "monitoring" && monitoringSubSection === "quality") {
+      return <DailyQuality />;
     }
 
     // Monitoring - Dashboard
@@ -770,6 +778,17 @@ export function AdminPageClient({ headerLinks = [] }: { headerLinks?: AdminHeade
                         <span className="inline-flex items-center gap-2">
                           <IconMonitor className="h-4 w-4" />
                           <span>数据监控</span>
+                        </span>
+                      </SelectableButton>
+
+                      <SelectableButton
+                        onClick={() => navigateAdmin({ primaryTab: "monitoring", monitoringSubSection: "quality" })}
+                        active={monitoringSubSection === "quality"}
+                        variant="menu"
+                      >
+                        <span className="inline-flex items-center gap-2">
+                          <IconNote className="h-4 w-4" />
+                          <span>日报质量</span>
                         </span>
                       </SelectableButton>
 

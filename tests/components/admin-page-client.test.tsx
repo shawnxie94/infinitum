@@ -484,3 +484,27 @@ describe("AdminPageClient", () => {
     expect(screen.getByText("待办事项面板")).toBeInTheDocument();
   });
 });
+
+describe("日报质量", () => {
+  it.each([
+    [null, "未知"],
+    [[0, 0], "不适用"],
+    [[0, 5], "0%"],
+  ] as const)("preserves the distinction between missing, empty and zero coverage %j", async (hot, text) => {
+    searchParamsState.value = "tab=monitoring&section=quality&view=trend&from=2026-08-01&to=2026-08-01";
+    const fetchMock = vi.fn(async (url: string) => Response.json(url.includes("quality") ? {
+      from: "2026-08-01", to: "2026-08-01", days: 1, published: 1, missing: 0,
+      sums: hot ? { hotNumerator: hot[0], hotDenominator: hot[1] } : {},
+      knownDays: {}, runs: [], outcomes: [],
+      points: [{ date: "2026-08-01", totals: { hot, counts: {}, breakdown: [] } }],
+    } : buildInitialSettings()));
+    vi.stubGlobal("fetch", fetchMock);
+    const pushState = vi.fn();
+    vi.stubGlobal("history", { ...window.history, pushState });
+    render(<AdminPageClient />);
+    const metric = await screen.findByRole("button", { name: /通过评估 · 建议热点/ });
+    expect(metric).toHaveTextContent(text);
+    await userEvent.click(await screen.findByRole("button", { name: /2026-08-01 快照前十/ }));
+    expect(pushState).toHaveBeenCalledWith(null, "", expect.stringContaining("view=day&from=2026-08-01&to=2026-08-01&date=2026-08-01"));
+  });
+});

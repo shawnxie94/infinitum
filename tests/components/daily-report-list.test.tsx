@@ -80,6 +80,9 @@ describe("DailyReportList", () => {
       />,
     );
 
+    expect(screen.getByRole("link", { name: /日报质量/ })).toHaveAttribute(
+      "href", "/admin?tab=monitoring&section=quality&view=day&date=2026-08-27",
+    );
     const card = screen.getByRole("article");
     expect(card.className).toContain("min-w-0");
     expect(card.parentElement?.className).toContain("min-w-0");

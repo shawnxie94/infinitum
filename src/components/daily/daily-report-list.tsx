@@ -439,6 +439,12 @@ export function DailyReportList({
                       <p className="mt-3 line-clamp-5 text-sm leading-6 text-[var(--text-2)]">
                         {renderInlineMarkdown(report.openingSummary || report.errorMessage || "")}
                       </p>
+                      {isAdmin && (
+                        <Link href={`/admin?tab=monitoring&section=quality&view=day&date=${report.date}`}
+                          prefetch={false} className="inline-flex min-h-10 items-center text-sm text-[var(--accent-strong)] hover:underline">
+                          日报质量 →
+                        </Link>
+                      )}
                     </div>
                   </article>
                 ))}

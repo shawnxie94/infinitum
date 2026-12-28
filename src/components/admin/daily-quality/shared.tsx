@@ -1,0 +1,149 @@
+import { useEffect, useState, type ReactNode } from "react";
+import { Button } from "@/components/ui/button";
+import { PaginationControls } from "@/components/ui/pagination-controls";
+
+export type Navigate = (patch: Record<string, string | number | null>, anchor?: string) => void;
+export type Navigation = { params: URLSearchParams; go: Navigate };
+export const stages: Record<string, string> = {
+  no_daily_evidence: "缺当日证据",
+  current_duplicate: "当期重复",
+  recent_duplicate: "历史去重",
+  unsampled: "未采样",
+  assess_duplicate: "评估重复",
+  assess_rejected: "评估未通过",
+  plan_unselected: "规划未选",
+  section_cut: "栏目上限裁剪",
+  global_cut: "总量裁剪",
+  cut_unknown: "裁剪原因未知",
+  write_omitted: "修复移除",
+  retained: "规划保留",
+  cited: "正文引用",
+  unknown: "阶段未知",
+};
+const labels: Record<string, string> = {
+  ...stages,
+  generated: "已生成",
+  partial: "部分成稿",
+  cancelled: "已取消",
+  failed: "失败",
+  skipped: "跳过",
+  queued: "排队中",
+  running: "运行中",
+  succeeded: "成功",
+  completed: "完成",
+  disabled: "未启用",
+  passed: "通过",
+  rejected: "未通过",
+  unavailable: "不可用",
+  linked: "引用有来源",
+  missing_source: "引用缺来源行",
+  not_cited: "未引用",
+  unknown: "未知",
+  duplicate: "重复",
+  follow_up: "跟进",
+  uncertain: "待复核",
+  new: "新事件",
+  provider: "实测",
+  estimated: "估计",
+  mixed: "混合",
+  "hot-topics": "热点",
+  assess: "评估",
+  plan: "规划",
+  write: "写作",
+  repair: "修复",
+  review: "审核",
+  persist: "保存",
+  prepare: "准备",
+  merge: "合并",
+  validate: "校验",
+  plan_validate: "规划校验",
+  persist_publish: "保存与发布",
+  generate: "生成",
+  task_finished: "任务结束",
+  pending: "待执行",
+};
+export function label(key?: string | null) {
+  return key ? (labels[key] ?? labels[key.replace(/^daily_report_/, "")] ?? key) : "未知";
+}
+export function duration(ms?: number | null) {
+  return ms == null ? "未知" : (ms / 1000).toFixed(1) + " 秒";
+}
+export function percent(n: number, d: number) {
+  return d ? Number(((100 * n) / d).toFixed(1)) + "%" : "不适用";
+}
+export function ratio(pair?: number[] | null) {
+  return pair ? percent(pair[0], pair[1]) + " · " + pair.join("/") : "未知";
+}
+
+export function Query<T>({ query, children }: { query: string; children: (data: T) => ReactNode }) {
+  const [retry, setRetry] = useState(0);
+  const [result, setResult] = useState<{ query: string; data?: T; error?: string; auth?: boolean }>();
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    async function load() {
+      try {
+        const response = await fetch("/api/admin/quality/daily?" + query, { signal, cache: "no-store" });
+        const data = await response.json();
+        if (signal.aborted) return;
+        if (response.ok) setResult({ query, data });
+        else
+          setResult({
+            query,
+            error: response.status === 400 ? data.error : "查询失败",
+            auth: [401, 403].includes(response.status),
+          });
+      } catch {
+        if (!signal.aborted) setResult({ query, error: "无法加载日报质量记录" });
+      }
+    }
+    void load();
+    return () => controller.abort();
+  }, [query, retry]);
+  if (result?.query !== query) return <p role="status">正在加载…</p>;
+  if (result.auth)
+    return (
+      <p role="alert">
+        需要管理员权限。<a href="/login?redirect=/admin">重新登录</a>
+      </p>
+    );
+  if (result.data === undefined)
+    return (
+      <p role="alert">
+        {result.error}{" "}
+        <Button
+          onClick={() => {
+            setResult(undefined);
+            setRetry(retry + 1);
+          }}
+        >
+          重试
+        </Button>
+      </p>
+    );
+  return children(result.data);
+}
+
+export function Pager({
+  data,
+  onChange,
+}: {
+  data: { page: number; pageSize: number; total: number };
+  onChange: (page: number, size: number) => void;
+}) {
+  const { page, pageSize, total } = data;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  if (page > totalPages)
+    return <Button onClick={() => onChange(totalPages, pageSize)}>返回第 {totalPages} 页</Button>;
+  return (
+    <PaginationControls
+      className="mt-4"
+      page={page}
+      pageSize={pageSize}
+      totalItems={total}
+      totalPages={totalPages}
+      onPageChange={(p) => onChange(p, pageSize)}
+      onPageSizeChange={(s) => onChange(1, s)}
+    />
+  );
+}

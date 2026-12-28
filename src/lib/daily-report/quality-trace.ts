@@ -60,6 +60,15 @@ function compareHistory(c: Entry, history: QualityPool["history"] | undefined, o
   };
 }
 
+export type QualityEvidence = Partial<Omit<PoolEntry, "evidence">> & {
+  channelRank?: number;
+  assessment?: DailyReportCandidateAssessment;
+  nomination?: { block: string; topicId: string; priority: number; retained: boolean };
+  history: ReturnType<typeof compareHistory>;
+  final: { block: string; title: string; sourceIds: number[] }[];
+  sources: Source[];
+};
+
 export function buildQualityTrace(snapshot: Snapshot, body: unknown, sources: Source[], checkpoint: TaskPipelineCheckpoint | null,
   previous?: QualityPool["history"]) {
   const quality = snapshot.quality;
@@ -102,6 +111,15 @@ export function buildQualityTrace(snapshot: Snapshot, body: unknown, sources: So
   const limits = quality?.limits ?? [];
   const nominationByNumber = new Map(nominations?.flatMap(n => n.candidates.map(id => [id, n] as const)));
   const byNumber = new Map(pool?.entries.filter(e => e.number != null).map(e => [e.number, e]));
+  // Only the recorded pool preserves channel order before sampling.
+  const channelCounts = new Map<string, number>();
+  const channelRanks = new Map<PoolEntry, number>();
+  for (const entry of pool?.entries ?? []) {
+    if (!entry.channelId) continue;
+    const rank = (channelCounts.get(entry.channelId) ?? 0) + 1;
+    channelCounts.set(entry.channelId, rank);
+    channelRanks.set(entry, rank);
+  }
   const rows: Prisma.DailyQualityCandidateCreateWithoutQualityInput[] = [];
   function add(c: Entry, stage: string, original?: PoolEntry, snapshotRank?: number) {
     const number = snapshotRank ? c.id! : null;
@@ -128,7 +146,7 @@ export function buildQualityTrace(snapshot: Snapshot, body: unknown, sources: So
       crossDay: Boolean(history.matches.length || history.matchedTitle || history.matchedDate || c.isFollowUp
         || ["duplicate", "follow_up", "uncertain"].includes(assessment?.historyDecision ?? "") || stage === "recent_duplicate"),
       citation, evidence: JSON.stringify({
-        ...original, evidence: undefined, sourceName: c.sourceName, eventDate: c.eventDate, eventSubject: c.eventSubject,
+        ...original, channelRank: original && channelRanks.get(original), evidence: undefined, sourceName: c.sourceName, eventDate: c.eventDate, eventSubject: c.eventSubject,
         eventType: c.eventType, eventAction: c.eventAction, eventObject: c.eventObject,
         sourceCount: c.sourceCount, itemCount: c.itemCount, assessment, nomination, final, history,
         sources: links,
