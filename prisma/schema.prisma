@@ -1072,3 +1072,23 @@ model DailyQualityCandidate {
   @@index([qualityId, relevance, ordinal])
   @@map("daily_quality_candidates")
 }
+
+model ServiceAccessToken {
+  id          String    @id @default(cuid())
+  caller      String
+  name        String
+  tokenPrefix String
+  tokenHash   String    @unique
+  scopesJson  String    @default("[]")
+  expiresAt   DateTime?
+  revokedAt   DateTime?
+  lastUsedAt  DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([caller, createdAt, id])
+  @@index([revokedAt, expiresAt, createdAt, id])
+  @@index([createdAt, id])
+  @@index([lastUsedAt, id])
+  @@map("service_access_tokens")
+}

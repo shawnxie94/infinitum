@@ -122,6 +122,7 @@ function applyRuntimeSqliteObjects() {
   for (const [tableName, indexName] of [
     ["sources", "sources_updatedAt_id_idx"],
     ["source_groups", "source_groups_updatedAt_id_idx"],
+    ["service_access_tokens", "service_access_tokens_createdAt_id_idx"],
   ]) {
     if (tableExists(tableName) && !indexStatsExist(indexName)) {
       runSqlite([dbPath], {
@@ -898,6 +899,35 @@ function applyAdditiveSchemaUpgrades() {
       `,
     });
   }
+
+  if (!tableExists("service_access_tokens")) {
+    runSqlite([dbPath], {
+      input: `
+        CREATE TABLE IF NOT EXISTS "service_access_tokens" (
+          "id" TEXT NOT NULL PRIMARY KEY,
+          "caller" TEXT NOT NULL,
+          "name" TEXT NOT NULL,
+          "tokenPrefix" TEXT NOT NULL,
+          "tokenHash" TEXT NOT NULL,
+          "scopesJson" TEXT NOT NULL DEFAULT '[]',
+          "expiresAt" DATETIME,
+          "revokedAt" DATETIME,
+          "lastUsedAt" DATETIME,
+          "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          "updatedAt" DATETIME NOT NULL
+        );
+      `,
+    });
+  }
+  runSqlite([dbPath], {
+    input: `
+      CREATE UNIQUE INDEX IF NOT EXISTS "service_access_tokens_tokenHash_key" ON "service_access_tokens"("tokenHash");
+      CREATE INDEX IF NOT EXISTS "service_access_tokens_caller_createdAt_id_idx" ON "service_access_tokens"("caller", "createdAt", "id");
+      CREATE INDEX IF NOT EXISTS "service_access_tokens_revokedAt_expiresAt_createdAt_id_idx" ON "service_access_tokens"("revokedAt", "expiresAt", "createdAt", "id");
+      CREATE INDEX IF NOT EXISTS "service_access_tokens_createdAt_id_idx" ON "service_access_tokens"("createdAt", "id");
+      CREATE INDEX IF NOT EXISTS "service_access_tokens_lastUsedAt_id_idx" ON "service_access_tokens"("lastUsedAt", "id");
+    `,
+  });
   runSqlite([dbPath], {
     input: `
       CREATE INDEX IF NOT EXISTS "items_nextProcessingRetryAt_status_moderationStatus_idx" ON "items"("nextProcessingRetryAt", "status", "moderationStatus");

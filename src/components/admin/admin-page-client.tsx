@@ -8,6 +8,7 @@ import { AppFooter } from "@/components/ui/app-footer";
 import { ContentReviewPanel } from "@/components/admin/content-review-panel";
 import { AdminSettingsPanel } from "@/components/admin/admin-settings-panel";
 import { EventTypeSettingsPanel } from "@/components/admin/event-type-settings-panel";
+import { ServiceAccessTokensPanel } from "@/components/admin/service-access-tokens-panel";
 import { DailyQuality } from "./daily-quality";
 import { TaskMonitorPanel } from "@/components/admin/task-monitor-panel";
 import { IngestionDashboard } from "@/components/admin/ingestion-dashboard";
@@ -21,6 +22,7 @@ import {
   IconNote,
   IconPlug,
   IconShield,
+  IconLock,
   IconGlobe,
   IconLink,
   IconClock,
@@ -37,7 +39,7 @@ import type { BackgroundTaskRunStatus, TaskRunSnapshot } from "@/lib/tasks/types
 type PrimaryTab = "monitoring" | "settings";
 type MonitorSubSection = "action-items" | "dashboard" | "quality" | "content" | "tasks";
 type ContentSubSection = "filtered" | "clusters" | "splits" | "entities";
-type SettingsSection = "groups" | "sources" | "navigation" | "ai" | "content" | "tasks";
+type SettingsSection = "groups" | "sources" | "navigation" | "access-tokens" | "ai" | "content" | "tasks";
 type AISubSection = "model-api" | "prompt";
 type ContentSettingsSubSection = "blacklist" | "event-briefing" | "content-extraction" | "event-types";
 type TaskSettingsSubSection = "ingestion" | "daily-report" | "cleanup";
@@ -86,6 +88,7 @@ function normalizeSettingsSection(value: string | null): SettingsSection {
     value === "groups" ||
     value === "sources" ||
     value === "navigation" ||
+    value === "access-tokens" ||
     value === "ai" ||
     value === "content" ||
     value === "tasks"
@@ -617,6 +620,10 @@ export function AdminPageClient({ headerLinks = [] }: { headerLinks?: AdminHeade
       );
     }
 
+    if (primaryTab === "settings" && settingsSection === "access-tokens") {
+      return <ServiceAccessTokensPanel />;
+    }
+
     // Settings tabs need loaded data; show skeleton while fetching.
     if (primaryTab === "settings" && !settings) {
       return (
@@ -1051,6 +1058,28 @@ export function AdminPageClient({ headerLinks = [] }: { headerLinks?: AdminHeade
                         <span className="inline-flex items-center gap-2">
                           <IconLink className="h-4 w-4" />
                           <span>导航栏配置</span>
+                        </span>
+                      </SelectableButton>
+
+                      <SelectableButton
+                        onClick={() => {
+                          setCollapsedSections((prev) => ({
+                            ...prev,
+                            ai: true,
+                            content: true,
+                            tasks: true,
+                          }));
+                          navigateAdmin({
+                            primaryTab: "settings",
+                            settingsSection: "access-tokens",
+                          });
+                        }}
+                        active={settingsSection === "access-tokens"}
+                        variant="menu"
+                      >
+                        <span className="inline-flex items-center gap-2">
+                          <IconLock className="h-4 w-4" />
+                          <span>访问令牌</span>
                         </span>
                       </SelectableButton>
 
