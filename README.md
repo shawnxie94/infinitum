@@ -159,6 +159,8 @@ scripts/backup-sqlite.sh <db-path> <backup-dir> [retain-days=14]
 
 版本化发布的预检、风险分级与最小证据要求见 [docs/release-checklist.md](docs/release-checklist.md)。
 
+服务访问令牌管理、受保护的 Bot 只读接口与 `/mcp` 只读工具接入说明见 [docs/service-access-mcp.md](docs/service-access-mcp.md)。
+
 ## FAQ
 
 ### 为什么改了源码里的默认来源或提示词，线上没有变化？
