@@ -52,7 +52,8 @@ export function Candidates({ data, params, go, cross }: Navigation & { data: Qua
   const number = params.get("number") || "";
   const sort = params.get("sort") || "";
   // Anything beyond the review scope counts as a filter the reader must be able to see and clear.
-  const active = [q, number, sort, quick.includes(filter) ? "" : filter].filter(Boolean).length;
+  const inScope = cross ? filter === "all" : quick.includes(filter);
+  const active = [q, number, sort, inScope ? "" : filter].filter(Boolean).length;
   const expanded = params.get("search") === "1" || (!params.has("search") && active > 0);
   const query = new URLSearchParams({
     view: cross ? "crossDay" : "candidates",
@@ -71,25 +72,29 @@ export function Candidates({ data, params, go, cross }: Navigation & { data: Qua
   return (
     <div id="candidate-list" data-cross={cross} className="scroll-mt-20">
       <div className={s.toolbar}>
-        {!cross && (
-          <div className={s.scope}>
-            <SelectNative
-              aria-label="候选范围"
-              value={filter}
-              onChange={(value) => go({ filter: value, ...clear })}
-              options={[
-                ...quick.map((k) => ({ value: k, label: scope(k) })),
-                ...(quick.includes(filter) ? [] : [{ value: filter, label: filterName(filter) }]),
-              ]}
-            />
-          </div>
-        )}
+        <div className={s.scope}>
+          <SelectNative
+            aria-label="候选范围"
+            value={cross ? "crossDay" : filter}
+            onChange={(value) =>
+              // The date and pinned revision stay; only the scope and its refinements change.
+              go(value === "crossDay" ? { view: "crossDay", filter: null, ...clear } : { view: null, filter: value, ...clear })
+            }
+            options={[
+              { value: "hotMiss", label: scope("hotMiss") },
+              { value: "topMiss", label: scope("topMiss") },
+              { value: "crossDay", label: "跨日关联" },
+              { value: "all", label: scope("all") },
+              ...(cross || inScope ? [] : [{ value: filter, label: filterName(filter) }]),
+            ]}
+          />
+        </div>
         <div className={s.tools}>
           {active > 0 && (
             <Button
               size="sm"
               variant="ghost"
-              onClick={() => go({ filter: cross || !quick.includes(filter) ? null : filter, ...clear })}
+              onClick={() => go({ filter: cross || !inScope ? null : filter, ...clear })}
             >
               清除筛选
             </Button>
@@ -138,7 +143,7 @@ export function Candidates({ data, params, go, cross }: Navigation & { data: Qua
           />
           <SelectNative
             aria-label="候选去向"
-            value={quick.includes(filter) ? "" : filter}
+            value={inScope ? "" : filter}
             compact
             onChange={(value) => go({ filter: value || null, page: null })}
             options={[
@@ -208,11 +213,11 @@ export function Candidates({ data, params, go, cross }: Navigation & { data: Qua
                           <>
                             <span className={s.title}>
                               {row.title}
-                              {r && (
+                              {r && (r.date || row.evidence.assessment?.historyDecision) && (
                                 <small className={s.meta}>
                                   {r.date
                                     ? `上次 ${shortDate(r.date, data.date)}${r.by ? " · " + r.by : ""}`
-                                    : label(row.evidence.assessment?.historyDecision)}
+                                    : "历史判断 " + label(row.evidence.assessment?.historyDecision)}
                                 </small>
                               )}
                             </span>
@@ -222,7 +227,7 @@ export function Candidates({ data, params, go, cross }: Navigation & { data: Qua
                           </>
                         }
                       >
-                        {() => <Evidence {...{ row, data, cross }} />}
+                        {() => <Evidence {...{ row, data }} />}
                       </Inspector>
                     );
                   })}
@@ -239,14 +244,15 @@ export function Candidates({ data, params, go, cross }: Navigation & { data: Qua
   );
 }
 
-function Evidence({ row, data, cross }: { row: Row; data: QualityDay; cross: boolean }) {
+function Evidence({ row, data }: { row: Row; data: QualityDay }) {
   const e = row.evidence;
   const h = e.history;
   const blockName = (key?: string | null) => data.totals.breakdown.find((b) => b.key === key)?.title || label(key);
   const event = new URLSearchParams({ date: data.date, ...(e.channelId && { channel: e.channelId }) });
   const { last, date: previousDate } = relation(row);
   const matches = [...h.matches].sort((a, b) => b.date.localeCompare(a.date));
-  const compare = cross || row.crossDay;
+  // Only candidates with recorded history get the comparison block.
+  const compare = row.crossDay;
   // One line per source; the candidate's own title and summary are not repeated.
   const sources = new Map<string, Set<string>>();
   if (e.sourceName) sources.set(e.sourceName, new Set());

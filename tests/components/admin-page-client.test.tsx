@@ -559,12 +559,51 @@ describe("日报质量", () => {
     expect(url).not.toContain("filter=");
   });
 
+  it("lands old cross-day links on the single-day tab and keeps the review context across scopes", async () => {
+    searchParamsState.value = "tab=monitoring&section=quality&view=crossDay&date=2026-08-01&id=revision%3Aold&page=2";
+    const fetchMock = vi.fn(async (url: string) => {
+      const view = new URL(url, "http://localhost").searchParams.get("view");
+      if (view === "day") return Response.json({ date: "2026-08-01", id: "revision:old", effective: true,
+        totals: { hot: [1, 3], top: [6, 10], counts: {}, breakdown: [], referencesKnown: true }, metadata: {} });
+      if (view === "crossDay") return Response.json({ id: "revision:old", date: "2026-08-01", total: 11, page: 2, pageSize: 10,
+        items: [{ title: "关联新闻", ordinal: 11, stage: "cited", cited: true, citation: "linked", crossDay: true,
+          evidence: { history: { matches: [{ date: "2026-07-31", by: ["item"], title: "旧报道" }] }, final: [], sources: [] } }] });
+      return Response.json(buildInitialSettings());
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const pushState = vi.fn();
+    vi.stubGlobal("history", { ...window.history, pushState });
+    render(<AdminPageClient />);
+    const nav = await screen.findByRole("navigation", { name: "日报质量视图" });
+    expect([...nav.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["单日复核", "质量趋势"]);
+    expect(screen.getByRole("button", { name: "单日复核" })).toHaveAttribute("aria-current", "page");
+    const row = await screen.findByRole("button", { name: /关联新闻/ });
+    expect(row).toHaveTextContent("上次 07-31 · 同条");
+    expect(row).toHaveTextContent("正文引用");
+    expect(screen.getByLabelText("候选范围")).toHaveDisplayValue("跨日关联");
+    // The cross-day set and its paging come from the server, not from a client-side subset.
+    const request = fetchMock.mock.calls.map(([url]) => String(url)).find((url) => url.includes("view=crossDay"))!;
+    expect(request).toContain("date=2026-08-01&id=revision%3Aold&page=2&pageSize=10");
+    expect(request).not.toContain("hot=1");
+    await userEvent.selectOptions(screen.getByLabelText("候选范围"), "hotMiss");
+    const url = new URLSearchParams(String(pushState.mock.calls.at(-1)?.[2]).slice(1));
+    expect(url.get("view")).toBeNull();
+    expect(url.get("filter")).toBe("hotMiss");
+    expect(url.get("date")).toBe("2026-08-01");
+    expect(url.get("id")).toBe("revision:old");
+    expect(url.get("page")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "单日复核" }));
+    expect(pushState).toHaveBeenCalledTimes(1);
+    await userEvent.click(screen.getByRole("button", { name: "质量趋势" }));
+    expect(String(pushState.mock.calls.at(-1)?.[2])).toContain("view=trend");
+  });
+
   it.each([false, true])("keeps the selected candidate in place after closing evidence (cross=%s)", async (cross) => {
     const { Candidates } = await import("@/components/admin/daily-quality/candidates");
     const date = "2026-08-01";
     const data = { date, id: "legacy:old", effective: true, totals: { breakdown: [] }, metadata: {} };
     const fetchMock = vi.fn(async () => Response.json({
-      items: [{ title: "长标题新闻", ordinal: 11, number: 8, snapshotRank: 8, relevance: 92, stage: "retained", citation: "unknown",
+      items: [{ title: "长标题新闻", ordinal: 11, number: 8, snapshotRank: 8, relevance: 92, stage: "retained", citation: "unknown", crossDay: cross,
         evidence: { history: { matches: [] }, final: [], sources: [] } }],
       total: 11, page: 2, pageSize: 10,
     }));
@@ -581,6 +620,8 @@ describe("日报质量", () => {
     expect(dialog).not.toHaveTextContent("快照第 8 位");
     await userEvent.click(screen.getByRole("button", { name: "编号与名次" }));
     expect(dialog).toHaveTextContent("编号 8 · 快照第 8 位");
+    // Unrelated news gets no empty comparison block.
+    expect(!!screen.queryByText("跨日对照")).toBe(cross);
     if (cross) expect(screen.getByText("未留存历史事实")).toBeInTheDocument();
     expect(document.body.style.overflow).toBe("hidden");
     await userEvent.keyboard("{Escape}");

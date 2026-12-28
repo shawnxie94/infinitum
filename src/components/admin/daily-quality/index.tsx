@@ -13,7 +13,8 @@ import { Detail } from "./detail";
 import { Candidates } from "./candidates";
 import styles from "./quality.module.css";
 
-const views = { day: "单日", crossDay: "跨日", trend: "趋势" };
+// Cross-day review is a scope of the single-day tab; old view=crossDay links land there.
+const tabs = { day: "单日复核", trend: "质量趋势" };
 const reset = {
   search: null,
   id: null,
@@ -78,25 +79,24 @@ function Panel({ params, latest }: { params: URLSearchParams; latest?: string | 
         )}
       </div>
       <nav aria-label="日报质量视图" className={styles.tabs}>
-        {Object.entries(views).map(([key, text]) => (
-          <SelectableButton
-            variant="tab"
-            active={view === key}
-            className="!px-5"
-            key={key}
-            aria-current={key === view ? "page" : undefined}
-            onClick={() =>
-              go({
-                view: key,
-                date: latest === null || (view === "trend" && !params.has("date")) ? null : date,
-                ...(key !== "trend" &&
-                  view !== "trend" && { search: null, page: null, filter: null, q: null, number: null }),
-              })
-            }
-          >
-            {text}
-          </SelectableButton>
-        ))}
+        {Object.entries(tabs).map(([key, text]) => {
+          const active = (view === "trend") === (key === "trend");
+          return (
+            <SelectableButton
+              variant="tab"
+              active={active}
+              className="!px-5"
+              key={key}
+              aria-current={active ? "page" : undefined}
+              onClick={() => {
+                if (active) return;
+                go({ view: key, date: latest === null || (view === "trend" && !params.has("date")) ? null : date });
+              }}
+            >
+              {text}
+            </SelectableButton>
+          );
+        })}
       </nav>
       {view === "trend" ? (
         <Trend {...{ params, go, open }} />
@@ -133,19 +133,18 @@ function Panel({ params, latest }: { params: URLSearchParams; latest?: string | 
                 <Candidates {...{ data, params, go, cross: view === "crossDay" }} />
                 <div className={styles.actions}>
                   {data.effective && <a href={`/daily/${data.date}`}>已刊正文 ↗</a>}
-                  {view === "day" && (
-                    <Inspector title="生成详情" wide key={data.id}>
-                      {(close) => (
-                        <Detail
-                          data={data}
-                          go={(patch, anchor) => {
-                            close();
-                            go(patch, anchor);
-                          }}
-                        />
-                      )}
-                    </Inspector>
-                  )}
+                  <Inspector title="生成详情" wide key={data.id}>
+                    {(close) => (
+                      <Detail
+                        data={data}
+                        go={(patch, anchor) => {
+                          close();
+                          // Stage links in the detail address the whole edition, not the cross-day subset.
+                          go({ view: "day", ...patch }, anchor);
+                        }}
+                      />
+                    )}
+                  </Inspector>
                   <RevisionButton {...{ date, params, go }} />
                 </div>
               </>
