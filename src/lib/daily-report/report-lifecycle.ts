@@ -1,3 +1,4 @@
+import { projectReport, trackQuality } from "./quality-store";
 
 import { prisma } from "@/lib/db";
 import { normalizeDailyReportDate } from "@/lib/daily-report/date";
@@ -45,6 +46,7 @@ export async function publishDailyReport(date: string) {
     },
   });
   invalidateDailyReportCache();
+  await trackQuality(report.date, () => projectReport(report.date, true));
   return report;
 }
 

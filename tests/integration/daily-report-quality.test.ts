@@ -336,3 +336,54 @@ describe("URL fallback for miss-rate matching", () => {
     expect(metrics.missRate.recentMissed.map((m) => m.title)).toContain("Top 2");
   });
 });
+
+describe("daily quality projection", () => {
+  it("uses only the effective revision, preserves historical gaps and physically pages tied candidates", async () => {
+    const { projectReport } = await import("@/lib/daily-report/quality-store");
+    const { queryDailyQuality } = await import("@/lib/daily-report/quality-query");
+    const date = "2025-03-22";
+    const query = (view: string, options = "") =>
+      queryDailyQuality(new URLSearchParams(`view=${view}&date=${date}&from=${date}&to=${date}&${options}`));
+    await prisma.dailyReport.deleteMany({ where: { date } });
+    const data = {
+      title: "test", openingSummary: "", closingThought: "", renderedMarkdown: "", inputHash: "fixture",
+      summaryJson: JSON.stringify({ sections: { test: [{ topic: "Merged", summary: "Merged body", sourceIds: [1, 2] }] } }),
+      candidateSnapshot: JSON.stringify(Array.from({ length: 101 }, (_, i) => ({ id: i + 1, title: "equal" }))),
+    };
+    const report = await prisma.dailyReport.create({ data: { ...data, date, status: "published" } });
+    await projectReport(date);
+    expect(await query("trend")).toMatchObject({ missing: 1 });
+    await projectReport(date, true);
+    const version = await prisma.dailyReportRevision.create({
+      data: { ...data, status: "draft", action: "generated", dailyReportId: report.id, revisionNo: 1,
+        sources: { create: ["first", "second"].map(title => ({
+          title, sourceNumber: 1, sourceName: title, url: "https://example.org/" + title,
+        })) } },
+    });
+    await prisma.dailyReport.update({ where: { id: report.id }, data: { currentRevisionId: version.id } });
+    await projectReport(date, true);
+    await projectReport(date, true);
+    expect(await query("trend")).toMatchObject({
+      published: 1, missing: 0, sums: { sampled: 101, cited: 2, linked: 1, missingSource: 1, sources: 2, topics: 1, topNumerator: 2, topDenominator: 10 },
+    });
+    expect(await query("candidates", "citation=missing_source")).toMatchObject({
+      total: 1, items: [{ number: 2, cited: true, citation: "missing_source" }],
+    });
+    expect(await query("candidates", "number=1")).toMatchObject({
+      total: 1, items: [{ citation: "linked", evidence: { sources: [expect.anything(), expect.anything()] } }],
+    });
+    const other = await prisma.dailyReport.create({ data: { ...data, date: "2025-03-23", status: "published" } });
+    await projectReport(other.date, true);
+    expect(await queryDailyQuality(new URLSearchParams("view=candidates&date=2025-03-23&number=1")))
+      .toMatchObject({ items: [{ number: 1, citation: "missing_source", evidence: { sources: [] } }] });
+    await prisma.dailyReport.delete({ where: { id: other.id } });
+    expect(await query("day")).toMatchObject({ effective: true, totals: { hot: null, pool: null, passed: null } });
+    expect(await query("candidates", "q=equal&sort=relevance&page=2&pageSize=100")).toMatchObject({
+      total: 101, items: [{ ordinal: 1, evidence: { final: [{ sourceIds: [1, 2] }] } }],
+    });
+    await prisma.dailyReport.update({ where: { id: report.id }, data: { status: "draft" } });
+    expect(await query("trend")).toMatchObject({ published: 0 });
+    await prisma.dailyReport.delete({ where: { id: report.id } });
+    expect(await prisma.dailyQuality.count({ where: { reportId: report.id } })).toBe(0);
+  });
+});

@@ -26,6 +26,7 @@ const DAILY_REPORT_CANDIDATE_POOL_MULTIPLIER = 4;
 const DAILY_REPORT_CANDIDATE_POOL_MAX = 2000;
 
 export type RecentDailyReportSourceSnapshot = {
+  sourceName?: string;
   date: string;
   sourceNumber: number | null;
   sectionName: string | null;
@@ -309,6 +310,7 @@ export async function listRecentDailyReportSourceSnapshots(
       { title: "asc" },
     ],
     select: {
+      sourceName: true,
       sourceNumber: true,
       sectionName: true,
       topic: true,
@@ -333,6 +335,7 @@ export async function listRecentDailyReportSourceSnapshots(
 
   return rows.map((row) => ({
     date: row.dailyReport.date,
+    sourceName: row.sourceName,
     sourceNumber: row.sourceNumber,
     sectionName: row.sectionName,
     topic: row.topic,

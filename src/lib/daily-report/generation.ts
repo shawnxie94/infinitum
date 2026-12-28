@@ -1,3 +1,5 @@
+import { captureLimits, capturePool, observeQuality, type QualityPool } from "./quality-input";
+import { projectReport, recordUnfinished, trackQuality } from "./quality-store";
 import { createHash } from "node:crypto";
 
 import type { BackgroundTaskRun } from "@prisma/client";
@@ -49,6 +51,7 @@ export async function generateDailyReportInternal(input: {
   onStageUpdate?: (stage: DailyReportPipelineStage) => Promise<void>;
   onCheckpoint?: (checkpoint: TaskPipelineCheckpoint) => Promise<void>;
   resumeCheckpoint?: TaskPipelineCheckpoint | null;
+  onPool?: (pool: QualityPool | null, snapshot: TaskPipelineCheckpoint["candidateSnapshot"]) => void;
   /** P10 staged workflow: stop after a persisted business stage and resume from its checkpoint. */
   stopAfterStage?: DailyReportPipelineStage;
   reuseCompletedReview?: boolean;
@@ -193,6 +196,9 @@ export async function generateDailyReportInternal(input: {
       reviewRecoveryContextReady = true;
     }
   }
+  const pool = reviewRecoveryContextReady ? null : observeQuality(date, () =>
+    capturePool(candidateResult, deduplicated.duplicates, excludedRecentDuplicates, candidates, recentSources));
+  observeQuality(date, () => input.onPool?.(pool, candidates.map(toCandidateSnapshotEntry)));
   await input.onCandidatesLoaded?.(candidates.length);
   await input.onStageUpdate?.("prepare");
 
@@ -324,6 +330,7 @@ export async function generateDailyReportInternal(input: {
   let reviewRetryStage: "plan" | "write" | null = null;
   let reviewViolations: DailyReportReviewViolation[] = [];
   let reviewAudit: Record<string, unknown> | null = null;
+  let reviewWriteStats: { repairCount: number; writeRetryCount: number } | null = null;
   const buildFailureCheckpoint = (error: unknown) => {
     if (!latestCheckpoint) return null;
     const contextOverflow = isDailyReportContextOverflowError(error);
@@ -1135,6 +1142,7 @@ export async function generateDailyReportInternal(input: {
           instruction: "这是上一次审核发现的问题和修复指导。请优先解决所有 error 级问题，并逐条落实 guidance；只能使用本次重试输入中的候选、主题、模板和事实，不得补造事实。",
         };
         const originalFinalization = {
+          audit: latestPlanningAudit,
           plan: finalizationPlan,
           selectedCandidates: finalizationSelectedCandidates,
           selectedTopics: finalizationSelectedTopics,
@@ -1232,6 +1240,7 @@ export async function generateDailyReportInternal(input: {
               );
             },
           });
+          reviewWriteStats = { repairCount: retryWriteLoop.repairRounds, writeRetryCount: retryWriteLoop.cleanRetryCount };
           const retryDraft = retryDraftLoopValue ?? normalizeDailyReportDraftForTemplate(
             orderDailyReportDraft(
               attachDailyReportTopicSources(retryWriteLoop.value, retryPlan),
@@ -1265,6 +1274,7 @@ export async function generateDailyReportInternal(input: {
         } catch (error) {
           // Keep the last deterministic draft, but never let a failed review
           // or review-triggered regeneration reach the auto-publish gate.
+          latestPlanningAudit = originalFinalization.audit;
           finalizationPlan = originalFinalization.plan;
           finalizationSelectedCandidates = originalFinalization.selectedCandidates;
           finalizationSelectedTopics = originalFinalization.selectedTopics;
@@ -1306,6 +1316,7 @@ export async function generateDailyReportInternal(input: {
           ...(latestCheckpoint.data ?? {}),
           reviewAttempts,
           reviewRetryStage,
+          qualityReviewWrite: reviewWriteStats,
         },
       });
     }
@@ -1337,7 +1348,29 @@ export async function generateDailyReportInternal(input: {
     title,
     Array.from(expandedSourcesByNumber.values()).flat(),
   );
+  const previousWrite = effectiveResumeCheckpoint?.draft ? effectiveResumeCheckpoint.data : null;
   const candidateSnapshot = JSON.stringify({
+    quality: observeQuality(date, () => ({
+      pool, assessments, audit: latestPlanningAudit, attempts: stageAttempts, usage: aiUsage.snapshot(),
+      omitted: previousWrite?.omittedTopicIds,
+      reviewRetryStage: reviewRetryStage ?? effectiveResumeCheckpoint?.reviewRetryStage,
+      limits: captureLimits(template, finalizationCandidateBriefs),
+      config: {
+        generationSignature, candidateLimit: schedule.dailyReportCandidateLimit,
+        batchSize: schedule.dailyReportPlanningBatchSize, recentTopicLookbackDays,
+        minRelevanceScore: template.minRelevanceScore ?? null,
+        recommendedTotal: template.recommendedTotal ?? null, maxTotal: template.maxTotal ?? null,
+        channels: dailyReportChannelIds, autoPublish: schedule.dailyReportAutoPublish,
+        mainModel: (runtimeConfig.selectedPromptConfigs?.dailyReport.modelApi ?? runtimeConfig.modelApi).model,
+        reviewModel: (runtimeConfig.selectedPromptConfigs?.dailyReportReview?.modelApi ?? runtimeConfig.modelApi).model,
+      },
+      write: {
+        partial: partial || Number(previousWrite?.omittedTopicCount) > 0,
+        repairCount: Math.max(repairCount, Number(previousWrite?.writeRepairRound ?? 0)),
+        writeRetryCount: Math.max(writeRetryCount, Number(previousWrite?.writeRetryCount ?? 0)),
+        reviewRetry: reviewWriteStats ?? previousWrite?.qualityReviewWrite ?? null,
+      },
+    })),
     candidateSource: candidateResult.source,
     candidates: candidates.map(toCandidateSnapshotEntry),
     excludedCurrentDuplicates: deduplicated.duplicates.map((candidate) => ({
@@ -1391,6 +1424,7 @@ export async function generateDailyReportInternal(input: {
   }), { matrixStage: "PERSIST_PUBLISH" });
 
   invalidateDailyReportCache();
+  await trackQuality(date, () => projectReport(date, true));
 
   return {
     report,
@@ -1435,8 +1469,15 @@ export async function generateDailyReport(input: {
 }) {
   const normalizedDate = normalizeDailyReportDate(input.date);
   return withDailyReportLock(normalizedDate, "generate", async ({ assertLock }) => {
-    return generateDailyReportInternal({
+    let pool: QualityPool | null = null;
+    let snapshot: unknown;
+    let latest: TaskPipelineCheckpoint | null = null;
+    const unfinished = (outcome: string, checkpoint: TaskPipelineCheckpoint | null, reason?: string) =>
+      trackQuality(normalizedDate, () => recordUnfinished(normalizedDate, input.taskRunId,
+        outcome, checkpoint, pool, reason, snapshot));
+    const generation = generateDailyReportInternal({
       ...input,
+      onPool: (value, entries) => { pool = value; snapshot = entries; },
       onCandidatesLoaded: async (candidateCount) => {
         await assertLock();
         await input.onCandidatesLoaded?.(candidateCount);
@@ -1447,9 +1488,22 @@ export async function generateDailyReport(input: {
       },
       onCheckpoint: async (checkpoint) => {
         await assertLock();
+        latest = checkpoint;
         await input.onCheckpoint?.(checkpoint);
       },
     });
+    try {
+      const result = await generation;
+      if (result.skipped) await unfinished("skipped", latest, result.reason ?? undefined);
+      return result;
+    } catch (error) {
+      if (!(error instanceof DailyReportStagePauseError)) {
+        const cancelled = error instanceof DailyReportCancellationError;
+        const checkpoint = cancelled || error instanceof DailyReportGenerationError ? error.checkpoint : latest;
+        await unfinished(cancelled ? "cancelled" : "failed", checkpoint);
+      }
+      throw error;
+    }
   });
 }
 

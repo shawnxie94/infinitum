@@ -63,3 +63,24 @@ export function buildDailyReportDetailMarkdown(report: DailyReportDetailDTO) {
 export function buildDailyReportExportMarkdown(report: DailyReportDetailDTO) {
   return `# ${report.title}\n\n${buildDailyReportDetailMarkdown(report).trim()}\n`;
 }
+
+/** Local read-only interchange. Never spread a report or source DTO across this boundary. */
+export function publicDailyMapping(report: DailyReportDetailDTO) {
+  if (report.status !== "published") throw new Error("无公开日报");
+  const cited = new Set<number>();
+  const sections = normalizeDailyReportContent(report.content).blocks.flatMap(block => {
+    if (block.type !== "section") return [];
+    return [{ title: block.title, items: block.items.map(item => {
+      item.sourceIds.forEach(n => cited.add(n));
+      return { title: item.title, body: renderDailyReportItemBody(item).join("\n"), sourceIds: item.sourceIds };
+    }) }];
+  });
+  const sources = report.sources.flatMap(({ sourceNumber, sourceName, title, url }) => {
+    if (!sourceNumber || !cited.has(sourceNumber)) return [];
+    let link: URL;
+    try { link = new URL(url); } catch { return []; }
+    if (!["https:", "http:"].includes(link.protocol) || link.username || link.password) return [];
+    return [{ sourceNumber, sourceName, title, url: link.origin + link.pathname }];
+  });
+  return { date: report.date, title: report.title, sections, sources };
+}

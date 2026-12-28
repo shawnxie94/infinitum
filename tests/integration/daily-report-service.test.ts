@@ -861,6 +861,33 @@ describe("daily report service", () => {
     expect(report.renderedMarkdown).toContain("# 04-24日报 | OpenAI 发布新模型、开发者工具更新");
   });
 
+  it("keeps generation successful when quality storage is unavailable and repairs by revision", async () => {
+    await createReportCandidates();
+    writeDailyReportMock.mockImplementation(async ({ selectedTopics }: { selectedTopics: SelectedTopicFixture[] }) => buildDailyReportOutput(selectedTopics));
+    const { projectReport } = await import("@/lib/daily-report/quality-store");
+    const broken = vi.spyOn(prisma.dailyReportRevision, "findFirstOrThrow").mockRejectedValueOnce(new Error("offline"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const generated = await generateDailyReport({ date: REPORT_DATE, force: true });
+      expect(generated.skipped).toBe(false);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("backfill required"), REPORT_DATE);
+      await projectReport(REPORT_DATE, true);
+      await projectReport(REPORT_DATE, true);
+      expect(await prisma.dailyQuality.count({ where: { reportId: generated.report!.id } })).toBe(1);
+      const task = await prisma.backgroundTaskRun.create({ data: {
+        label: "skip", kind: "daily_report_generate", triggerType: "scheduled", entityId: REPORT_DATE,
+      } });
+      for (const attempt of [1, 2]) {
+        const result = await generateDailyReport({ date: REPORT_DATE, taskRunId: task.id });
+        expect(result.skipped, String(attempt)).toBe(true);
+      }
+      expect(await prisma.dailyQuality.count({ where: { taskRunId: task.id, outcome: "skipped" } })).toBe(1);
+    } finally {
+      broken.mockRestore();
+      warn.mockRestore();
+    }
+  });
+
   it("formats generated report titles for public-account publishing", () => {
     expect(buildDailyReportTitle("2026-06-27", {
       headline: "2026-06-27日报 | GPT-5.6 有限预览、Mythos 5 白名单恢复、",
@@ -932,6 +959,9 @@ describe("daily report service", () => {
     };
     const detail = await getDailyReportByDate(REPORT_DATE, true);
 
+    const trace = await prisma.dailyQuality.findUniqueOrThrow({ where: { id: `revision:${storedReport.currentRevisionId}` } });
+    expect(JSON.parse(trace.totals)).toMatchObject({ sampled: 4, assessed: 4, cited: 4, sources: 4 });
+    expect(JSON.parse(trace.metadata).config).not.toHaveProperty("apiKey");
     expect(candidateSnapshot.candidateCount).toBe(4);
     expect(candidateSnapshot.candidates?.[0]).toMatchObject({
       title: "OpenAI 发布新模型",
@@ -1191,7 +1221,10 @@ describe("daily report service", () => {
     });
     writeDailyReportMock.mockImplementation(async ({ selectedTopics }: { selectedTopics: SelectedTopicFixture[] }) => buildDailyReportOutput(selectedTopics));
 
-    await generateDailyReport({ date: REPORT_DATE, force: true });
+    const result = await generateDailyReport({ date: REPORT_DATE, force: true });
+    const quality = await prisma.dailyQuality.findFirstOrThrow({ where: { reportId: result.report!.id } });
+    expect(JSON.parse(quality.totals)).toMatchObject({ pool: 4, beforeSampling: 3, sampled: 2,
+      counts: { recent_duplicate: 1, unsampled: 1 } });
 
     expect(getLastGeneratedDailyReportArticles().map((article) => article.title)).toEqual([
       "开发者工具更新",
@@ -1211,7 +1244,13 @@ describe("daily report service", () => {
       return JSON.stringify(output);
     });
 
-    await expect(generateDailyReport({ date: REPORT_DATE, force: true })).rejects.toThrow("主题 topic-1 在草稿中生成了多个条目");
+    const task = await prisma.backgroundTaskRun.create({ data: {
+      label: "failed", kind: "daily_report_generate", triggerType: "manual", entityId: REPORT_DATE,
+    } });
+    await expect(generateDailyReport({ date: REPORT_DATE, force: true, taskRunId: task.id })).rejects.toThrow("主题 topic-1 在草稿中生成了多个条目");
+    const failure = await prisma.dailyQuality.findUniqueOrThrow({ where: { id: "run:" + task.id } });
+    expect(failure.outcome).toBe("failed");
+    expect(JSON.parse(failure.totals)).toMatchObject({ sampled: 4, cited: null });
   });
 
   it("keeps a same-cluster follow-up when the current day adds new cluster items", async () => {
@@ -2055,6 +2094,7 @@ describe("daily report service", () => {
       where: { date: REPORT_DATE, timezone: "Asia/Shanghai" },
     });
     expect(onPartial).toHaveBeenCalledWith(expect.stringContaining("部分条目"));
+    expect(await prisma.dailyQuality.findFirst({ where: { taskRunId: taskRun.id } })).toMatchObject({ outcome: "partial" });
     expect(report.status).toBe("draft");
     expect(report.publishedAt).toBeNull();
   });

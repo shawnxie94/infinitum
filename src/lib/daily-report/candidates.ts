@@ -211,14 +211,23 @@ export function sampleDailyReportCandidatesByChannelQuota(
     .map((index) => candidates[index]!);
 }
 
-export async function listDailyReportEventBriefingCandidates(date: string, channelIds: string[] = []) {
+type RejectedEntry = { rank: number; title: string; itemId: string | null; clusterId: string | null };
+
+export async function listDailyReportEventBriefingCandidates(
+  date: string, channelIds: string[] = [], rejected?: RejectedEntry[],
+) {
   const entries = await listEventBriefingEntriesForDailyReport({
     date,
     channelIds,
   });
 
   return entries
-    .map((entry, index) => eventBriefingEntryToDailyReportCandidate(entry, index, date))
+    .map((entry, index) => {
+      const candidate = eventBriefingEntryToDailyReportCandidate(entry, index, date);
+      if (!candidate) rejected?.push({ rank: index + 1, title: entry.title,
+        clusterId: entry.type === "cluster" ? entry.id : null, itemId: entry.type === "cluster" ? null : entry.id });
+      return candidate;
+    })
     .filter((candidate): candidate is DailyReportCandidate => Boolean(candidate));
 }
 
@@ -420,9 +429,11 @@ export async function listDailyReportGenerationCandidates(
   fallbackGroupIds: string[] = [],
 ) {
   try {
+    const rejected: RejectedEntry[] = [];
     return {
+      rejected,
       source: "event_briefing" as const,
-      candidates: await listDailyReportEventBriefingCandidates(date, channelIds),
+      candidates: await listDailyReportEventBriefingCandidates(date, channelIds, rejected),
     };
   } catch (error) {
     console.warn("[daily-report] falling back to legacy candidate query", error);

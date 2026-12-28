@@ -658,6 +658,7 @@ describe("sqlite setup", () => {
     expect(runSqlite(dbPath, `SELECT COUNT(*) FROM pragma_table_info('task_schedules') WHERE "name" = 'sourceConcurrency'`)).toBe("1");
     expect(runSqlite(dbPath, `SELECT COUNT(*) FROM pragma_table_info('task_schedules') WHERE "name" = 'fullTextFetchThreshold'`)).toBe("1");
     expect(runSqlite(dbPath, `SELECT COUNT(*) FROM pragma_table_info('task_schedules') WHERE "name" = 'aggregationSplitMaxEvents'`)).toBe("1");
+    expect(runSqlite(dbPath, "SELECT COUNT(*) FROM pragma_index_list('daily_quality_candidates') WHERE name LIKE 'daily_quality_candidates_qualityId_%'")).toBe("3");
     expect(runSqlite(dbPath, `SELECT COUNT(*) FROM pragma_table_info('task_schedules') WHERE "name" = 'dailyReportPlanningBatchSize'`)).toBe("1");
     expect(runSqlite(dbPath, `SELECT COUNT(*) FROM pragma_table_info('task_schedules') WHERE "name" = 'dailyReportRecentTopicLookbackDays'`)).toBe("1");
     expect(runSqlite(dbPath, `SELECT dflt_value FROM pragma_table_info('task_schedules') WHERE name = 'dailyReportRecentTopicLookbackDays'`)).toBe("7");

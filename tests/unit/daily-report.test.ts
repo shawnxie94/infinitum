@@ -6,7 +6,7 @@ import {
   getDailyReportDateRange,
   normalizeDailyReportDate,
 } from "@/lib/daily-report/date";
-import { buildDailyReportDetailMarkdown, buildDailyReportExportMarkdown } from "@/lib/daily-report/export";
+import { buildDailyReportDetailMarkdown, buildDailyReportExportMarkdown, publicDailyMapping } from "@/lib/daily-report/export";
 import { normalizeDailyReportContent } from "@/lib/daily-report/content";
 import { renderDailyReportItemBody } from "@/lib/daily-report/item-renderer";
 import { renderDailyReportMarkdown } from "@/lib/daily-report/renderer";
@@ -816,6 +816,13 @@ describe("daily report block rendering and legacy normalization", () => {
 
     const detailMarkdown = buildDailyReportDetailMarkdown(report);
     const exportMarkdown = buildDailyReportExportMarkdown(report);
+    const source = { id: "internal", sourceNumber: 1, title: "A", sourceName: "Example",
+      itemId: "private", clusterId: "private", sourceSummary: null, sourceQualityScore: null,
+      sectionName: null, topic: null, url: "https://example.org/a?token=private#fragment" };
+    const mapping = publicDailyMapping({ ...report, sources: [source, { ...source, sourceNumber: 2 }] });
+    expect(mapping.sources).toEqual([{ sourceNumber: 1, title: "A", sourceName: "Example", url: "https://example.org/a" }]);
+    expect(mapping).not.toHaveProperty("id");
+    expect(() => publicDailyMapping({ ...report, status: "draft" })).toThrow();
 
     expect(detailMarkdown).toContain("## 今日速览");
     expect(detailMarkdown).toContain("## 编辑视角");

@@ -1,3 +1,4 @@
+import { projectReport, trackQuality } from "./quality-store";
 import { randomUUID } from "node:crypto";
 
 import { Prisma } from "@prisma/client";
@@ -259,6 +260,7 @@ export async function restoreDailyReportRevision(rawDate: string, revisionId: st
       return next;
     });
     invalidateDailyReportCache();
+    await trackQuality(date, () => projectReport(date, true, restored.id));
     return restored;
   });
 }

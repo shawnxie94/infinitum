@@ -84,3 +84,21 @@ describe("/api/admin/daily-reports/[date]", () => {
     expect(json.error).toBe("日报不存在");
   });
 });
+
+describe("/api/admin/quality/daily", () => {
+  it.each(["trend", "day", "runs", "crossDay", "candidates"])("authenticates before querying %s", async view => {
+    requireAdmin.mockRejectedValueOnce(new Error("Unauthorized"));
+    const { GET } = await import("@/app/api/admin/quality/daily/route");
+    const response = await GET(new Request("http://localhost/api/admin/quality/daily?view=" + view));
+    expect(response.status).toBe(401);
+  });
+
+  it("rejects invalid dates and unbounded pages", async () => {
+    requireAdmin.mockResolvedValue(undefined);
+    const { GET } = await import("@/app/api/admin/quality/daily/route");
+    for (const query of ["from=2025-01-01&to=2026-12-31", "view=day&date=2026-02-29",
+      "view=candidates&date=2026-01-02&pageSize=101"]) {
+      expect((await GET(new Request("http://localhost/api/admin/quality/daily?" + query))).status).toBe(400);
+    }
+  });
+});

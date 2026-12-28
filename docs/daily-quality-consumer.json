@@ -1,0 +1,28 @@
+{
+  "date": "2026-12-27",
+  "timezone": "Asia/Shanghai",
+  "generatedAt": "2026-12-28T00:00:00.000Z",
+  "briefing": {"channels": [{
+    "id": "important", "name": "重点事件", "limit": 30,
+    "totalCount": 1, "returnedCount": 1, "truncated": false,
+    "entries": [{
+      "rank": 1, "rankScore": 88, "id": "example-event", "type": "cluster",
+      "title": "示例助手增加离线能力", "summary": "新增离线语音控制。",
+      "isFollowUp": true, "newItemCountOnDate": 2, "newSourceCountOnDate": 2,
+      "originalLinks": [
+        {"title": "离线能力", "sourceName": "甲", "url": "https://example.org/a", "publishedAt": "2026-12-27T06:00:00Z"},
+        {"title": "速览", "sourceName": "乙", "url": "https://example.org/digest", "publishedAt": "2026-12-27T07:00:00Z", "inheritedFromParent": true}
+      ]
+    }]
+  }]},
+  "dailyReport": {
+    "exists": true, "status": "published", "date": "2026-12-27", "title": "示例日报",
+    "generatedAt": "2026-12-27T15:00:00Z", "publishedAt": "2026-12-27T15:10:00Z",
+    "blocks": [{"type": "section", "title": "热点事件", "blockKey": "hot-topics",
+      "items": [{"title": "示例助手发布", "body": "增加离线语音控制。", "sourceIds": [7, 11]}]}],
+    "sources": [
+      {"sourceNumber": 7, "sourceName": "甲", "title": "离线能力", "url": "https://example.org/a"},
+      {"sourceNumber": 7, "sourceName": "丙", "title": "离线能力实测", "url": "https://example.org/b"}
+    ]
+  }
+}

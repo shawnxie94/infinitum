@@ -731,6 +731,8 @@ function applyAdditiveSchemaUpgrades() {
   addColumnIfMissing("background_task_runs", "pipelineCheckpointJson", "TEXT");
   addColumnIfMissing("prompt_configs", "templateMigrationAuditJson", "TEXT");
   addColumnIfMissing("daily_reports", "currentRevisionId", "TEXT");
+  // Both daily_quality tables and their indexes are additive in the idempotent
+  // schema snapshot. Historical projection is an explicit, independently retryable job.
   // 向量模型并入模型 API 配置：type 区分普通/向量，三项向量参数仅 embedding 行使用
   addColumnIfMissing("model_api_configs", "type", "TEXT NOT NULL DEFAULT 'chat'");
   addColumnIfMissing("model_api_configs", "dimensions", "INTEGER");

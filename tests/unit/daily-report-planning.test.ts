@@ -1,3 +1,5 @@
+import { buildQualityTrace } from "@/lib/daily-report/quality-trace";
+import { captureLimits, capturePool } from "@/lib/daily-report/quality-input";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -161,6 +163,12 @@ describe("daily report planning contracts", () => {
     ] });
     const { plan, audit } = orderAndLimitDailyReportPlanWithAudit(raw, config, candidates, assessments);
     expect(plan.sections.map(row => row.topics.map(t => t.candidateIds))).toEqual([[[2]], [[3, 4]]]);
+    const trace = buildQualityTrace({ candidates, quality: {
+      assessments, audit, config: { maxTotal: 2 }, limits: captureLimits(config, buildDailyReportCandidateBriefs(candidates, assessments)),
+    } }, { sections: { "hot-topics": [{ title: "A", body: "first", sourceIds: [2] }],
+      "changes-practice": [{ title: "B", body: "second", sourceIds: [3, 4] }] } }, [], null);
+    expect(trace.totals).toMatchObject({ cited: 3, topics: 2, nominated: 5, counts: { global_cut: 2 } });
+    expect(trace.totals.breakdown[0]).toMatchObject({ supply: 5, actual: 1, min: 1 });
     expect(audit).toMatchObject({ inputTopicCount: 4, outputTopicCount: 2, truncatedTopicCount: 2 });
     expect(validateDailyReportPlan(raw, candidates, assessments, config).map(v => v.code)).toContain("plan_max_total");
   });
@@ -711,4 +719,23 @@ describe("daily report planning contracts", () => {
     }));
     expect(validateDailyReportPlan(distinctActionDatePlan, [c6, c7, c8], distinctActionDateAssessments, multiSectionTemplate)).toEqual([]);
   });
+});
+
+it("separates pool ranks, same-day evidence and previously published sources from local numbering", () => {
+  const old = candidate(1);
+  const next = candidate(2, { clusterId: "same", newSourceCountOnDate: 2, evidenceItems: [
+    { ...old, sourceName: "old" }, { ...old, sourceName: "more" },
+  ] });
+  const candidates = [{ ...next, id: 1 }];
+  const history = { ...old, date: "2026-08-13", topic: "published", sourceName: "old",
+    itemId: "old", clusterId: "same", sourceSummary: null, sectionName: "test" };
+  const pool = capturePool({ source: "legacy_daily_report", candidates: [old, next] }, [], [], candidates, [history]);
+  const trace = buildQualityTrace({ candidates, quality: { pool, assessments: [assessment(1, {
+    isWorthReading: false, historyDecision: "duplicate", matchedRecentTopicTitle: "published",
+  })] } }, null, [], null);
+  expect(trace.rows[0]).toMatchObject({ number: 1, poolRank: 2, stage: "assess_duplicate", crossDay: true });
+  expect(JSON.parse(trace.rows[0].evidence).history).toMatchObject({
+    todayDistinct: 2, addedEvidenceSources: ["more"], factIncrement: null, matches: [{ date: history.date }],
+  });
+  expect(trace.rows[1]).toMatchObject({ number: null, poolRank: 1, stage: "unsampled", crossDay: false });
 });
