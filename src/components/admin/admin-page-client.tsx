@@ -29,6 +29,7 @@ import {
   IconFilter,
   IconSplit,
   IconMonitor,
+  IconCheck,
 } from "@/components/ui/icons";
 import type { AdminHeaderLink, AdminSettingsSnapshot, PromptConfigType } from "@/lib/settings/types";
 import type { BackgroundTaskRunStatus, TaskRunSnapshot } from "@/lib/tasks/types";
@@ -308,6 +309,13 @@ export function AdminPageClient({ headerLinks = [] }: { headerLinks?: AdminHeade
   const isTaskSettingsSectionCollapsed = collapsedSections.tasks;
   const isQuality = primaryTab === "monitoring" && monitoringSubSection === "quality";
   const [showQualityMenu, setShowQualityMenu] = useState(false);
+  // The quality group opens whenever its page is entered and closes on leaving; in between the
+  // reader may fold it. Adjusted during render so URL changes (incl. back/forward) take effect at once.
+  const [qualityGroup, setQualityGroup] = useState({ open: isQuality, collapsed: !isQuality });
+  if (qualityGroup.open !== isQuality) setQualityGroup({ open: isQuality, collapsed: !isQuality });
+  const isQualitySectionCollapsed = qualityGroup.open === isQuality ? qualityGroup.collapsed : !isQuality;
+  // The quality page keeps its own view in the URL; the sidebar only reads it.
+  const qualityView = searchParams.get("view") === "trend" ? "trend" : "review";
   const isContentSectionCollapsed = collapsedSections.monitoringContent;
 
   // Sync route state on browser back/forward (popstate). We listen to
@@ -501,6 +509,29 @@ export function AdminPageClient({ headerLinks = [] }: { headerLinks?: AdminHeade
       });
     }
   }, [isTaskSettingsSectionCollapsed, navigateAdmin, taskSettingsSubSection]);
+
+  const openQuality = useCallback((target: "review" | "trend") => {
+    const current = new URLSearchParams(searchParams.toString());
+    // Within the quality page keep its query (date, revision, filters, trend range); otherwise start clean.
+    const next = new URLSearchParams(current.get("section") === "quality" ? current : "");
+    next.set("tab", "monitoring");
+    next.set("section", "quality");
+    if (target === "trend") next.set("view", "trend");
+    else if (next.get("view") === "trend") next.delete("view");
+    if (next.toString() !== current.toString()) window.history.pushState(null, "", `${pathname}?${next}`);
+    setShowQualityMenu(false);
+    // Like the other top-level modules, entering quality folds the content-review group.
+    setCollapsedSections((prev) => ({ ...prev, monitoringContent: true }));
+    navigateAdmin({ primaryTab: "monitoring", monitoringSubSection: "quality" });
+  }, [navigateAdmin, pathname, searchParams]);
+
+  const handleToggleQualitySection = useCallback(() => {
+    if (isQualitySectionCollapsed && !isQuality) {
+      openQuality("review");
+      return;
+    }
+    setQualityGroup((prev) => ({ ...prev, collapsed: !prev.collapsed }));
+  }, [isQuality, isQualitySectionCollapsed, openQuality]);
 
   const handleToggleContentSection = useCallback(() => {
     const nextCollapsed = !isContentSectionCollapsed;
@@ -787,16 +818,44 @@ export function AdminPageClient({ headerLinks = [] }: { headerLinks?: AdminHeade
                         </span>
                       </SelectableButton>
 
-                      <SelectableButton
-                        onClick={() => { setShowQualityMenu(false); navigateAdmin({ primaryTab: "monitoring", monitoringSubSection: "quality" }); }}
-                        active={monitoringSubSection === "quality"}
-                        variant="menu"
-                      >
-                        <span className="inline-flex items-center gap-2">
-                          <IconNote className="h-4 w-4" />
-                          <span>日报质量</span>
-                        </span>
-                      </SelectableButton>
+                      <SectionToggleButton
+                        label="日报质量"
+                        active={isQuality}
+                        expanded={!isQualitySectionCollapsed}
+                        onMainClick={handleToggleQualitySection}
+                        onToggle={handleToggleQualitySection}
+                        toggleAriaLabel={isQualitySectionCollapsed ? "展开" : "收起"}
+                        icon={<IconNote className="h-4 w-4" />}
+                        expandedIndicator={<IconArrowUp className="h-4 w-4" />}
+                        collapsedIndicator={<IconArrowDown className="h-4 w-4" />}
+                      />
+
+                      {!isQualitySectionCollapsed && (
+                        <>
+                          <SelectableButton
+                            onClick={() => openQuality("review")}
+                            active={isQuality && qualityView === "review"}
+                            aria-current={isQuality && qualityView === "review" ? "page" : undefined}
+                            variant="submenu"
+                          >
+                            <span className="inline-flex items-center gap-2">
+                              <IconCheck className="h-4 w-4" />
+                              <span>单日复核</span>
+                            </span>
+                          </SelectableButton>
+                          <SelectableButton
+                            onClick={() => openQuality("trend")}
+                            active={isQuality && qualityView === "trend"}
+                            aria-current={isQuality && qualityView === "trend" ? "page" : undefined}
+                            variant="submenu"
+                          >
+                            <span className="inline-flex items-center gap-2">
+                              <IconClock className="h-4 w-4" />
+                              <span>质量趋势</span>
+                            </span>
+                          </SelectableButton>
+                        </>
+                      )}
 
                       <SectionToggleButton
                         label="内容审核"

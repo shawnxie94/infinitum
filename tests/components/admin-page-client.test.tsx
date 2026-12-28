@@ -559,7 +559,7 @@ describe("日报质量", () => {
     expect(url).not.toContain("filter=");
   });
 
-  it("lands old cross-day links on the single-day tab and keeps the review context across scopes", async () => {
+  it("lands old cross-day links on 单日复核 in the sidebar and keeps the review context across scopes", async () => {
     searchParamsState.value = "tab=monitoring&section=quality&view=crossDay&date=2026-08-01&id=revision%3Aold&page=2";
     const fetchMock = vi.fn(async (url: string) => {
       const view = new URL(url, "http://localhost").searchParams.get("view");
@@ -574,9 +574,11 @@ describe("日报质量", () => {
     const pushState = vi.fn();
     vi.stubGlobal("history", { ...window.history, pushState });
     render(<AdminPageClient />);
-    const nav = await screen.findByRole("navigation", { name: "日报质量视图" });
-    expect([...nav.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["单日复核", "质量趋势"]);
-    expect(screen.getByRole("button", { name: "单日复核" })).toHaveAttribute("aria-current", "page");
+    // The two views live in the sidebar under 日报质量; the content area has no second navigation.
+    expect(await screen.findByRole("button", { name: "单日复核" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("button", { name: "质量趋势" })).not.toHaveAttribute("aria-current");
+    expect(screen.getByRole("heading", { name: "单日复核" })).toBeInTheDocument();
+    expect(screen.queryByRole("navigation", { name: "日报质量视图" })).toBeNull();
     const row = await screen.findByRole("button", { name: /关联新闻/ });
     expect(row).toHaveTextContent("上次 07-31 · 同条");
     expect(row).toHaveTextContent("正文引用");
@@ -595,7 +597,35 @@ describe("日报质量", () => {
     await userEvent.click(screen.getByRole("button", { name: "单日复核" }));
     expect(pushState).toHaveBeenCalledTimes(1);
     await userEvent.click(screen.getByRole("button", { name: "质量趋势" }));
-    expect(String(pushState.mock.calls.at(-1)?.[2])).toContain("view=trend");
+    const trend = new URLSearchParams(String(pushState.mock.calls.at(-1)?.[2]).split("?")[1]);
+    expect(trend.get("view")).toBe("trend");
+    expect(trend.get("date")).toBe("2026-08-01");
+  });
+
+  it("opens the quality group from another module and highlights the trend view from the url", async () => {
+    searchParamsState.value = "tab=monitoring&section=tasks";
+    vi.stubGlobal("fetch", vi.fn(async (url: string) =>
+      url.includes("quality") ? Response.json({}, { status: 500 }) : Response.json(buildInitialSettings())));
+    const pushState = vi.fn();
+    vi.stubGlobal("history", { ...window.history, pushState, replaceState: vi.fn() });
+    const { unmount } = render(<AdminPageClient />);
+    expect(screen.queryByRole("button", { name: "单日复核" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "日报质量" }));
+    expect(String(pushState.mock.calls.at(-1)?.[2])).toBe("/admin?tab=monitoring&section=quality");
+    expect(screen.getByRole("button", { name: "单日复核" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "质量趋势" })).toBeInTheDocument();
+    unmount();
+
+    searchParamsState.value = "tab=monitoring&section=quality&view=trend&days=30&metric=hot";
+    render(<AdminPageClient />);
+    expect(screen.getByRole("button", { name: "质量趋势" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("heading", { name: "质量趋势" })).toBeInTheDocument();
+    // Collapsing the active group keeps the page; expanding brings the items back.
+    const toggle = screen.getAllByRole("button", { name: "收起" })[0];
+    await userEvent.click(toggle);
+    expect(screen.queryByRole("button", { name: "质量趋势" })).toBeNull();
+    await userEvent.click(screen.getAllByRole("button", { name: "展开" })[0]);
+    expect(screen.getByRole("button", { name: "质量趋势" })).toHaveAttribute("aria-current", "page");
   });
 
   it.each([false, true])("keeps the selected candidate in place after closing evidence (cross=%s)", async (cross) => {

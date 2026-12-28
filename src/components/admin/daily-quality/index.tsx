@@ -3,7 +3,6 @@ import { useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { getTodayDailyReportDate } from "@/lib/daily-report/date";
 import type { QualityDay, QualityRuns } from "@/lib/daily-report/quality-query";
-import { SelectableButton } from "@/components/ui/selectable-button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { StatusTag } from "@/components/ui/status-tag";
 import { TextInput } from "@/components/ui/text-input";
@@ -13,8 +12,8 @@ import { Detail } from "./detail";
 import { Candidates } from "./candidates";
 import styles from "./quality.module.css";
 
-// Cross-day review is a scope of the single-day tab; old view=crossDay links land there.
-const tabs = { day: "单日复核", trend: "质量趋势" };
+// The admin sidebar switches between 单日复核 and 质量趋势; cross-day review is a scope of the former,
+// so old view=crossDay links land there.
 const reset = {
   search: null,
   id: null,
@@ -65,7 +64,7 @@ function Panel({ params, latest }: { params: URLSearchParams; latest?: string | 
   return (
     <div className={styles.root} id="daily-quality">
       <div className={styles.head}>
-        <h2 className="text-lg font-semibold text-[var(--foreground)]">日报质量</h2>
+        <h2 className="text-lg font-semibold text-[var(--foreground)]">{view === "trend" ? "质量趋势" : "单日复核"}</h2>
         {view !== "trend" && (
           <TextInput
             aria-label="日报日期"
@@ -78,26 +77,6 @@ function Panel({ params, latest }: { params: URLSearchParams; latest?: string | 
           />
         )}
       </div>
-      <nav aria-label="日报质量视图" className={styles.tabs}>
-        {Object.entries(tabs).map(([key, text]) => {
-          const active = (view === "trend") === (key === "trend");
-          return (
-            <SelectableButton
-              variant="tab"
-              active={active}
-              className="!px-5"
-              key={key}
-              aria-current={active ? "page" : undefined}
-              onClick={() => {
-                if (active) return;
-                go({ view: key, date: latest === null || (view === "trend" && !params.has("date")) ? null : date });
-              }}
-            >
-              {text}
-            </SelectableButton>
-          );
-        })}
-      </nav>
       {view === "trend" ? (
         <Trend {...{ params, go, open }} />
       ) : latest === null ? (

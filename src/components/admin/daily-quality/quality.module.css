@@ -31,14 +31,11 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  min-height: 36px;
+  margin-bottom: 20px;
 }
 .root .date {
   width: 156px;
-}
-.tabs {
-  display: flex;
-  border-bottom: 1px solid var(--line);
-  margin: 12px 0 20px;
 }
 .toolbar {
   display: flex;
@@ -515,9 +512,6 @@
 @media (max-width: 640px) {
   .root .date {
     width: 140px;
-  }
-  .tabs > button {
-    flex: 1;
   }
   .filters {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
