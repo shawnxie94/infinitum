@@ -407,7 +407,7 @@ export function ServiceAccessTokensPanel() {
                       ))}
                     </div>
 
-                    <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-[var(--text-3)]">
+                    <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-[var(--text-2)]">
                       <span>创建：{formatDateTime(item.createdAt)}</span>
                       <span>
                         到期：{item.expiresAt ? formatDateTime(item.expiresAt) : "长期有效"}
@@ -427,7 +427,7 @@ export function ServiceAccessTokensPanel() {
                         type="button"
                         variant="secondary"
                         size="sm"
-                        className="text-[var(--danger-ink)] hover:bg-[var(--danger-surface)]"
+                        className="!text-[var(--danger-ink)] hover:!border-[color:var(--danger-line)] hover:!bg-[var(--danger-surface)] hover:!text-[var(--danger-ink)]"
                         disabled={isBusy}
                         onClick={() => setRevokeTarget(item)}
                       >
@@ -522,10 +522,10 @@ export function ServiceAccessTokensPanel() {
                   />
                   <span className="min-w-0">
                     <span className="font-medium">{item.label}</span>
-                    <span className="ml-1.5 font-mono text-xs text-[var(--text-3)]">
+                    <span className="ml-1.5 font-mono text-xs text-[var(--text-2)]">
                       {item.scope}
                     </span>
-                    <span className="block text-xs text-[var(--text-3)]">
+                    <span className="block text-xs text-[var(--text-2)]">
                       {item.description}
                     </span>
                   </span>
@@ -571,7 +571,7 @@ export function ServiceAccessTokensPanel() {
       >
         {createdReveal ? (
           <div className="space-y-4">
-            <p className="text-sm text-[var(--warning-ink)]">
+            <p className="text-sm text-[var(--foreground)]">
               明文令牌仅本次展示，关闭后仅保留脱敏标识（{createdReveal.token.tokenPrefix}）。
             </p>
             <div className="flex items-center gap-2 rounded-sm border border-[color:var(--line)] bg-[var(--bg-muted)] px-3 py-2">
@@ -604,7 +604,7 @@ export function ServiceAccessTokensPanel() {
                 </span>
               </Button>
             </div>
-            <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-[var(--text-3)]">
+            <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-[var(--text-2)]">
               <span>调用方：{createdReveal.token.caller}</span>
               <span>
                 到期：{createdReveal.token.expiresAt ? formatDateTime(createdReveal.token.expiresAt) : "长期有效"}
@@ -631,7 +631,8 @@ export function ServiceAccessTokensPanel() {
             </Button>
             <Button
               type="button"
-              variant="danger"
+              variant="secondary"
+              className="!border-[#991b1b] !bg-[#b91c1c] !text-white hover:!border-[#7f1d1d] hover:!bg-[#991b1b] hover:!text-white active:!bg-[#7f1d1d] focus-visible:!ring-2 focus-visible:!ring-[#ef4444] focus-visible:!ring-offset-2 focus-visible:!ring-offset-[var(--surface)]"
               disabled={isBusy}
               onClick={() => void handleConfirmRevoke()}
             >
@@ -641,12 +642,12 @@ export function ServiceAccessTokensPanel() {
         }
       >
         {revokeTarget ? (
-          <div className="space-y-2 text-sm">
+          <div className="space-y-3 text-sm">
             <p className="text-[var(--foreground)]">
               即将撤销「{revokeTarget.name}」（{revokeTarget.caller} /{" "}
               <code className="font-mono text-xs">{revokeTarget.tokenPrefix}</code>）。
             </p>
-            <p className="text-[var(--text-2)]">
+            <p className="rounded-sm border border-[color:var(--danger-line)] bg-[var(--danger-surface)] px-3 py-2 text-[var(--danger-ink)]">
               撤销后该令牌立即失效且不可恢复，所有使用该令牌的 REST 与 MCP 请求将被拒绝。
             </p>
           </div>
