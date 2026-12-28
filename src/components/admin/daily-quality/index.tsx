@@ -3,14 +3,17 @@ import { useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { getTodayDailyReportDate } from "@/lib/daily-report/date";
 import type { QualityDay, QualityRuns } from "@/lib/daily-report/quality-query";
-import { Inspector, Query, Pager, label, type Navigate, type Navigation } from "./shared";
 import { SelectableButton } from "@/components/ui/selectable-button";
+import { EmptyState } from "@/components/ui/empty-state";
+import { StatusTag } from "@/components/ui/status-tag";
+import { TextInput } from "@/components/ui/text-input";
+import { Inspector, Query, Pager, label, type Navigate, type Navigation } from "./shared";
 import { Trend } from "./trend";
 import { Detail } from "./detail";
 import { Candidates } from "./candidates";
 import styles from "./quality.module.css";
 
-const views = { day: "单日详情", crossDay: "跨日复核", trend: "选稿趋势" };
+const views = { day: "单日", crossDay: "跨日", trend: "趋势" };
 const reset = {
   search: null,
   id: null,
@@ -41,8 +44,7 @@ export function DailyQuality() {
 }
 
 function Panel({ params, latest }: { params: URLSearchParams; latest?: string | null }) {
-  const view =
-    params.get("view") === "crossDay" ? "crossDay" : params.get("view") === "trend" ? "trend" : "day";
+  const view = params.get("view") === "crossDay" ? "crossDay" : params.get("view") === "trend" ? "trend" : "day";
   const date = params.get("date") || latest || params.get("to") || getTodayDailyReportDate();
   const go: Navigate = (patch, anchor) => {
     const next = new URLSearchParams(params);
@@ -54,20 +56,20 @@ function Panel({ params, latest }: { params: URLSearchParams; latest?: string | 
       else next.set(key, String(value));
     }
     window.history.pushState(null, "", "?" + next);
-    if (anchor)
-      requestAnimationFrame(() => document.getElementById(anchor)?.scrollIntoView?.({ block: "start" }));
+    if (anchor) requestAnimationFrame(() => document.getElementById(anchor)?.scrollIntoView?.({ block: "start" }));
   };
   const open = (day: string) => go({ ...reset, view: "day", date: day }, "daily-quality");
   const id = params.get("id");
   const query = new URLSearchParams({ view: "day", date, ...(id && { id }) });
   return (
     <div className={styles.root} id="daily-quality">
-      <div className={styles.row}>
+      <div className={styles.head}>
         <h2 className="text-lg font-semibold text-[var(--foreground)]">日报质量</h2>
         {view !== "trend" && (
-          <input
+          <TextInput
             aria-label="日报日期"
             type="date"
+            className={styles.date}
             value={date}
             onChange={(e) => {
               if (e.target.value) go({ ...reset, date: e.target.value });
@@ -75,12 +77,12 @@ function Panel({ params, latest }: { params: URLSearchParams; latest?: string | 
           />
         )}
       </div>
-      <nav aria-label="日报质量视图">
+      <nav aria-label="日报质量视图" className={styles.tabs}>
         {Object.entries(views).map(([key, text]) => (
           <SelectableButton
             variant="tab"
             active={view === key}
-            className="!px-3"
+            className="!px-5"
             key={key}
             aria-current={key === view ? "page" : undefined}
             onClick={() =>
@@ -99,45 +101,57 @@ function Panel({ params, latest }: { params: URLSearchParams; latest?: string | 
       {view === "trend" ? (
         <Trend {...{ params, go, open }} />
       ) : latest === null ? (
-        <p>暂无已刊日报</p>
+        <EmptyState>暂无已刊日报</EmptyState>
       ) : (
-        <>
-          <Query<QualityDay | { missing: true; report?: { status: string } | null }> query={query.toString()}>
-            {(data) =>
-              "missing" in data ? (
-                <>
-                  <p>
-                    {data.report?.status === "published" && !id
-                      ? "本期已刊，暂无追踪记录"
-                      : "此版本暂无追踪记录"}
-                    {data.report?.status === "published" && <a href={`/daily/${date}`}>　查看已刊正文 ↗</a>}
-                  </p>
-                  <RevisionButton {...{ date, params, go }} />
-                </>
-              ) : (
-                <>
-                  <Candidates {...{ data, params, go, cross: view === "crossDay" }} />
+        <Query<QualityDay | { missing: true; report?: { status: string } | null }> query={query.toString()}>
+          {(data) =>
+            "missing" in data ? (
+              <EmptyState
+                action={
                   <div className={styles.actions}>
-                    {view === "day" && (
-                      <Inspector title="生成详情" key={data.id}>
-                        {(close) => (
-                          <Detail
-                            data={data}
-                            go={(patch, anchor) => {
-                              close();
-                              go(patch, anchor);
-                            }}
-                          />
-                        )}
-                      </Inspector>
-                    )}
+                    {data.report?.status === "published" && <a href={`/daily/${date}`}>查看已刊正文 ↗</a>}
                     <RevisionButton {...{ date, params, go }} />
                   </div>
-                </>
-              )
-            }
-          </Query>
-        </>
+                }
+              >
+                {data.report?.status === "published" && !id ? "本期已刊，暂无追踪记录" : "此版本暂无追踪记录"}
+              </EmptyState>
+            ) : (
+              <>
+                {!data.effective && (
+                  <div className={styles.notice}>
+                    <StatusTag tone="info">
+                      {data.id.startsWith("run:") ? label(data.outcome) + "运行" : "非当前版本"}
+                    </StatusTag>
+                    {id && (
+                      <button type="button" className={styles.link} onClick={() => go({ ...reset })}>
+                        返回当前版本
+                      </button>
+                    )}
+                  </div>
+                )}
+                <Candidates {...{ data, params, go, cross: view === "crossDay" }} />
+                <div className={styles.actions}>
+                  {data.effective && <a href={`/daily/${data.date}`}>已刊正文 ↗</a>}
+                  {view === "day" && (
+                    <Inspector title="生成详情" wide key={data.id}>
+                      {(close) => (
+                        <Detail
+                          data={data}
+                          go={(patch, anchor) => {
+                            close();
+                            go(patch, anchor);
+                          }}
+                        />
+                      )}
+                    </Inspector>
+                  )}
+                  <RevisionButton {...{ date, params, go }} />
+                </div>
+              </>
+            )
+          }
+        </Query>
       )}
     </div>
   );
@@ -162,41 +176,41 @@ function Versions({ date, params, go, close }: Navigation & { date: string; clos
   const id = params.get("id");
   return (
     <Query<QualityRuns> query={query.toString()}>
-      {(data) => (
-        <div>
-          <p>
-            修订与运行 · {data.total} 条　
-            {id || data.current
-              ? versionName(data.items.find((r) => r.id === (id || data.current)))
-              : "无当前版本"}
-          </p>
-          {data.items.map((r) => (
-            <button
-              key={r.id}
-              title={r.id}
-              className={styles.version}
-              aria-pressed={r.id === (id || data.current)}
-              onClick={() => {
-                close();
-                go({ ...reset, runs, runSize, id: r.id }, "daily-quality");
-              }}
-            >
-              {versionName(r)}
-              {r.id === data.current ? "（当前）" : ""}
-              <small>{r.id}</small>
-            </button>
-          ))}
-          {(data.total > 10 || data.page > 1) && (
-            <Pager
-              data={data}
-              onChange={(page, size) => {
-                setRuns(String(page));
-                setSize(String(size));
-              }}
-            />
-          )}
-        </div>
-      )}
+      {(data) =>
+        !data.items.length ? (
+          <EmptyState>暂无修订或运行记录</EmptyState>
+        ) : (
+          <>
+            <ul className={styles.versions}>
+              {data.items.map((r) => (
+                <li key={r.id}>
+                  <button
+                    type="button"
+                    title={r.id}
+                    aria-pressed={r.id === (id || data.current)}
+                    onClick={() => {
+                      close();
+                      go({ ...reset, runs, runSize, id: r.id }, "daily-quality");
+                    }}
+                  >
+                    <span>{versionName(r)}</span>
+                    {r.id === data.current && <StatusTag tone="success">当前</StatusTag>}
+                  </button>
+                </li>
+              ))}
+            </ul>
+            {(data.total > 10 || data.page > 1) && (
+              <Pager
+                data={data}
+                onChange={(page, size) => {
+                  setRuns(String(page));
+                  setSize(String(size));
+                }}
+              />
+            )}
+          </>
+        )
+      }
     </Query>
   );
 }

@@ -3,7 +3,9 @@ import { ModalShell } from "@/components/ui/modal-shell";
 import styles from "./quality.module.css";
 import { useEffect, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
 import { PaginationControls } from "@/components/ui/pagination-controls";
+import { SelectableButton } from "@/components/ui/selectable-button";
 
 export type Navigate = (patch: Record<string, string | number | null>, anchor?: string) => void;
 export type Navigation = { params: URLSearchParams; go: Navigate };
@@ -82,6 +84,10 @@ export function percent(n: number, d: number) {
 export function ratio(pair?: number[] | null) {
   return pair ? percent(pair[0], pair[1]) + " · " + pair.join("/") : "未知";
 }
+/** Drops the year when both dates share it. */
+export function shortDate(date: string, reference?: string) {
+  return reference && date.slice(0, 5) === reference.slice(0, 5) ? date.slice(5) : date;
+}
 
 export function Query<T>({ query, children }: { query: string; children: (data: T) => ReactNode }) {
   const [retry, setRetry] = useState(0);
@@ -108,26 +114,37 @@ export function Query<T>({ query, children }: { query: string; children: (data: 
     void load();
     return () => controller.abort();
   }, [query, retry]);
-  if (result?.query !== query) return <p role="status">正在加载…</p>;
+  if (result?.query !== query)
+    return (
+      <p role="status" className={styles.loading}>
+        正在加载…
+      </p>
+    );
   if (result.auth)
     return (
-      <p role="alert">
-        需要管理员权限。<a href="/login?redirect=/admin">重新登录</a>
-      </p>
+      <EmptyState>
+        <span role="alert">
+          需要管理员权限。<a href="/login?redirect=/admin">重新登录</a>
+        </span>
+      </EmptyState>
     );
   if (result.data === undefined)
     return (
-      <p role="alert">
-        {result.error}{" "}
-        <Button
-          onClick={() => {
-            setResult(undefined);
-            setRetry(retry + 1);
-          }}
-        >
-          重试
-        </Button>
-      </p>
+      <EmptyState
+        action={
+          <Button
+            size="sm"
+            onClick={() => {
+              setResult(undefined);
+              setRetry(retry + 1);
+            }}
+          >
+            重试
+          </Button>
+        }
+      >
+        <span role="alert">{result.error}</span>
+      </EmptyState>
     );
   return children(result.data);
 }
@@ -142,7 +159,11 @@ export function Pager({
   const { page, pageSize, total } = data;
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
   if (page > totalPages)
-    return <Button onClick={() => onChange(totalPages, pageSize)}>返回第 {totalPages} 页</Button>;
+    return (
+      <Button size="sm" className="mt-4" onClick={() => onChange(totalPages, pageSize)}>
+        返回第 {totalPages} 页
+      </Button>
+    );
   return (
     <PaginationControls
       className="mt-4"
@@ -156,15 +177,56 @@ export function Pager({
   );
 }
 
+/** Pill switcher used inside dialogs. */
+export function Tabs<K extends string>({
+  items,
+  value,
+  onChange,
+  label: name,
+}: {
+  items: readonly K[];
+  value: K;
+  onChange: (key: K) => void;
+  label: string;
+}) {
+  return (
+    <div className={styles.pills} role="group" aria-label={name}>
+      {items.map((key) => (
+        <SelectableButton
+          key={key}
+          variant="pill"
+          className="!px-3 !py-1.5"
+          active={value === key}
+          aria-pressed={value === key}
+          onClick={() => onChange(key)}
+        >
+          {key}
+        </SelectableButton>
+      ))}
+    </div>
+  );
+}
+
+export function Fact({ name, children }: { name: string; children: ReactNode }) {
+  return (
+    <div className={styles.fact}>
+      <span>{name}</span>
+      <div>{children}</div>
+    </div>
+  );
+}
+
 export function Inspector({
   title,
   trigger,
   children,
   className,
+  wide,
 }: {
   title: string;
   trigger?: ReactNode;
   className?: string;
+  wide?: boolean;
   children: (close: () => void) => ReactNode;
 }) {
   const [open, setOpen] = useState(false);
@@ -174,7 +236,7 @@ export function Inspector({
       <button
         type="button"
         aria-haspopup="dialog"
-        className={className ?? styles.secondary}
+        className={className ?? styles.link}
         onClick={(event) => {
           event.currentTarget.focus({ preventScroll: true });
           setOpen(true);
@@ -189,9 +251,10 @@ export function Inspector({
               isOpen
               onClose={close}
               title={title}
-              widthClassName="max-w-3xl"
+              widthClassName={wide ? "max-w-4xl" : "max-w-2xl"}
               overlayClassName={styles.overlay}
               panelClassName={styles.panel}
+              headerClassName={styles.header}
               bodyClassName={styles.body}
             >
               {children(close)}

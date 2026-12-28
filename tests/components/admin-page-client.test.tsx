@@ -497,10 +497,10 @@ describe("日报质量", () => {
   });
 
   it.each([
-    [[1, 3], [6, 10], "hot=1&citation=not_cited"],
-    [[2, 2], [6, 10], "top=1&citation=not_cited"],
-    [null, null, "page=1&pageSize=10"],
-  ] as const)("opens the latest published day with evidence-based filtering %j", async (hot, top, expected) => {
+    [[1, 3], [6, 10], "hot=1&citation=not_cited", /热点未选\s*2/, "没有待复核的候选"],
+    [[2, 2], [6, 10], "top=1&citation=not_cited", /前十未选\s*4/, "没有待复核的候选"],
+    [null, null, "page=1&pageSize=10", /^热点未选$/, "没有匹配的候选"],
+  ] as const)("opens the latest published day with evidence-based filtering %j", async (hot, top, expected, pill, empty) => {
     searchParamsState.value = "tab=monitoring&section=quality";
     const fetchMock = vi.fn(async (url: string) => {
       const view = new URL(url, "http://localhost").searchParams.get("view");
@@ -518,6 +518,42 @@ describe("日报质量", () => {
     expect(request).toContain("date=2026-08-01&id=legacy%3Aold");
     expect(request.endsWith(expected)).toBe(true);
     expect(screen.getByLabelText("日报日期")).toHaveValue("2026-08-01");
+    expect(screen.getByRole("button", { name: pill })).toBeInTheDocument();
+    expect(await screen.findByText(empty)).toBeInTheDocument();
+    // Only an emptied review scope offers the way back to the full list; never a guessed cause.
+    expect(!!screen.queryByRole("button", { name: "查看全部" })).toBe(!!hot);
+    expect(fetchMock.mock.calls.some(([url]) => url.includes("view=runs"))).toBe(false);
+  });
+
+  it("marks a pinned revision and returns to the current version", async () => {
+    searchParamsState.value = "tab=monitoring&section=quality&date=2026-08-01&id=revision%3Aold&filter=all";
+    const fetchMock = vi.fn(async (url: string) => {
+      const view = new URL(url, "http://localhost").searchParams.get("view");
+      if (view === "day") return Response.json({ date: "2026-08-01", id: "revision:old", effective: false,
+        totals: { hot: null, top: null, counts: {}, breakdown: [] }, metadata: {} });
+      if (view === "runs") return Response.json({ current: "revision:new", total: 2, page: 1, pageSize: 10, items: [
+        { id: "revision:new", revisionNo: 2, outcome: "generated" },
+        { id: "revision:old", revisionNo: 1, outcome: "generated" },
+      ] });
+      if (view === "candidates") return Response.json({ items: [], total: 0, page: 1, pageSize: 10 });
+      return Response.json(buildInitialSettings());
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const pushState = vi.fn();
+    vi.stubGlobal("history", { ...window.history, pushState });
+    render(<AdminPageClient />);
+    expect(await screen.findByText("非当前版本")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "修订记录" }));
+    const dialog = await screen.findByRole("dialog", { name: "修订记录" });
+    expect(await screen.findByRole("button", { name: /修订 1/ })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: /修订 2/ })).toHaveTextContent("当前");
+    await userEvent.click(screen.getByRole("button", { name: "关闭" }));
+    expect(dialog).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "返回当前版本" }));
+    const url = String(pushState.mock.calls.at(-1)?.[2]);
+    expect(url).toContain("date=2026-08-01");
+    expect(url).not.toContain("id=");
+    expect(url).not.toContain("filter=");
   });
 
   it.each([false, true])("keeps the selected candidate in place after closing evidence (cross=%s)", async (cross) => {
@@ -571,19 +607,21 @@ describe("日报质量", () => {
     const pushState = vi.fn();
     vi.stubGlobal("history", { ...window.history, pushState });
     render(<AdminPageClient />);
-    const metric = await screen.findByRole("button", { name: /通过评估 · 建议热点/ });
+    const metric = await screen.findByRole("button", { name: "热点覆盖" });
     await userEvent.click(metric);
     expect(pushState).toHaveBeenCalledWith(null,"",expect.stringContaining("metric=hot"));
-    const details = screen.getByRole("button", { name: "分栏、判重与审核" });
+    const details = screen.getByRole("button", { name: "统计明细" });
     expect(screen.queryByRole("dialog")).toBeNull();
     await userEvent.click(details);
-    expect(screen.getByRole("dialog")).toHaveAccessibleName("分栏、判重与审核");
-    expect(screen.getByText(/评估判重率/)).toHaveTextContent(text);
-    expect(screen.getByText("写作重试 未知")).toBeInTheDocument();
+    expect(screen.getByRole("dialog")).toHaveAccessibleName("统计明细");
+    expect(screen.getByText("评估判重率").parentElement).toHaveTextContent(text);
+    await userEvent.click(screen.getByRole("button", { name: "审核与变更" }));
+    expect(screen.getByText("写作重试").parentElement).toHaveTextContent("写作重试未知");
     await userEvent.keyboard("{Escape}");
     expect(details).toHaveFocus();
+    await userEvent.click(details);
     await userEvent.click(screen.getByRole("button", { name: "运行与用量" }));
-    expect(screen.getByText("已刊 Token 用量未知")).toBeInTheDocument();
+    expect(screen.getByText("Token 用量").parentElement).toHaveTextContent("Token 用量未知");
     await userEvent.click(screen.getByRole("button", { name: "关闭" }));
     expect(screen.queryByRole("dialog")).toBeNull();
     await userEvent.click(await screen.findByRole("button", { name: /2026-08-01 快照前十/ }));
