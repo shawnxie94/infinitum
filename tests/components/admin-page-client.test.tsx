@@ -528,6 +528,14 @@ describe("日报质量", () => {
     expect(screen.getByRole("button", { name: "清空筛选" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "生成详情" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "刷新" })).toBeEnabled();
+    expect(screen.getAllByRole("button", { name: "刷新" })).toHaveLength(1);
+    const header = document.querySelector("#daily-quality > div:first-child");
+    expect(Array.from(header?.querySelectorAll("button") ?? []).map((b) => b.textContent?.trim())).toEqual([
+      "生成详情",
+      "修订记录",
+      "清空筛选",
+      "刷新",
+    ]);
     // No jump to the whole published edition from the review page.
     expect(screen.queryByRole("link", { name: /已刊正文/ })).toBeNull();
     expect(await screen.findByText(empty)).toBeInTheDocument();

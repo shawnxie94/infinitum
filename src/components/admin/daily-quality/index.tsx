@@ -121,7 +121,14 @@ function Review({
   };
   return (
     <>
-      <Header title="单日复核">
+      <Header
+        title="单日复核"
+        refresh={
+          <Button variant="secondary" disabled={refreshing} aria-busy={refreshing || undefined} onClick={handleRefresh}>
+            刷新
+          </Button>
+        }
+      >
         <Inspector
           title="生成详情"
           wide
@@ -158,9 +165,6 @@ function Review({
         </Inspector>
         <Button variant="secondary" disabled={!f.active} onClick={() => go(f.cleared)}>
           清空筛选
-        </Button>
-        <Button variant="secondary" disabled={refreshing} aria-busy={refreshing || undefined} onClick={handleRefresh}>
-          刷新
         </Button>
       </Header>
 

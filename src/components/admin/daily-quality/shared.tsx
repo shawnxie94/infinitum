@@ -169,11 +169,30 @@ export function Query<T>({ query, children }: { query: string; children: (data: 
 }
 
 /** Title on the left, light outlined actions on the right, as in the other admin panels. */
-export function Header({ title, children }: { title: string; children?: ReactNode }) {
+export function Header({
+  title,
+  children,
+  refresh,
+}: {
+  title: string;
+  children?: ReactNode;
+  refresh?: ReactNode;
+}) {
+  if (!refresh) {
+    return (
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="text-lg font-semibold text-[var(--foreground)]">{title}</h2>
+        {children && <div className="flex flex-wrap items-center gap-2">{children}</div>}
+      </div>
+    );
+  }
   return (
-    <div className="flex flex-wrap items-start justify-between gap-3">
-      <h2 className="text-lg font-semibold text-[var(--foreground)]">{title}</h2>
-      {children && <div className="flex flex-wrap items-center gap-2">{children}</div>}
+    <div className={styles.headerWrap}>
+      <div className={styles.pageHeader}>
+        <h2 className="text-lg font-semibold text-[var(--foreground)]">{title}</h2>
+        {children && <div className={styles.pageActions}>{children}</div>}
+        <div className={styles.pageRefresh}>{refresh}</div>
+      </div>
     </div>
   );
 }
