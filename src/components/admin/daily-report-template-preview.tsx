@@ -95,7 +95,13 @@ export function DailyReportTemplatePreview({ templateJson }: DailyReportTemplate
   }
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-3 [overflow-wrap:anywhere]">
+      {template.recommendedTotal != null || template.maxTotal != null ? (
+        <div className="flex flex-wrap gap-4 text-sm">
+          {template.recommendedTotal != null && <span>日报推荐总量 {template.recommendedTotal}</span>}
+          {template.maxTotal != null && <span>日报最大总量 {template.maxTotal}</span>}
+        </div>
+      ) : null}
       <section className="rounded-lg border border-[color:var(--line)] bg-[var(--surface)] p-4">
         <div className="mb-3 text-sm font-medium text-[var(--text-1)]">标题规则</div>
         <p className="text-sm leading-6 text-[var(--text-2)]">{template.headlineInstruction}</p>
@@ -129,6 +135,7 @@ export function DailyReportTemplatePreview({ templateJson }: DailyReportTemplate
                       {block.required ? "必填栏目" : "可选栏目"}
                     </StatusTag>
                     <StatusTag tone="neutral">{formatItemRange(block)}</StatusTag>
+                    {block.recommendedItems != null && <StatusTag tone="info">推荐 {block.recommendedItems} 条</StatusTag>}
                   </div>
                 ) : null}
               </div>

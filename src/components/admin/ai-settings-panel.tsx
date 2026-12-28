@@ -53,8 +53,7 @@ import {
 } from "@/lib/settings/model-providers";
 import {
   compileDailyReportTemplatePrompt,
-  DEFAULT_DAILY_REPORT_TEMPLATE,
-  DEFAULT_DAILY_REPORT_TEMPLATE_JSON,
+  createDailyReportTemplate,
   parseDailyReportTemplateJson,
   stringifyDailyReportTemplate,
 } from "@/lib/daily-report/template";
@@ -233,8 +232,10 @@ const TEMPERATURE_LOCKED_FORM_TYPES: ReadonlySet<PromptConfigType> = new Set([
   "daily_report_review",
 ]);
 
-function buildEmptyPromptForm(type: PromptConfigType): PromptFormState {  const templateJson = type === "daily_report"
-    ? DEFAULT_DAILY_REPORT_TEMPLATE_JSON
+function buildEmptyPromptForm(type: PromptConfigType): PromptFormState {
+  const template = type === "daily_report" ? createDailyReportTemplate() : null;
+  const templateJson = template
+    ? stringifyDailyReportTemplate(template)
     : type === "item_understanding"
       ? stringifyQualityRubric(DEFAULT_QUALITY_RUBRIC)
       : "";
@@ -243,7 +244,7 @@ function buildEmptyPromptForm(type: PromptConfigType): PromptFormState {  const 
     name: "",
     type,
     prompt: getDefaultPromptTemplate(type),
-    systemPrompt: type === "daily_report" ? compileDailyReportTemplatePrompt(DEFAULT_DAILY_REPORT_TEMPLATE) : "",
+    systemPrompt: template ? compileDailyReportTemplatePrompt(template) : "",
     templateJson,
     temperature: "",
     maxTokens: "",
@@ -275,7 +276,7 @@ function DailyReportTemplateCardSummary({ config }: { config: AdminPromptConfig 
     <div className="space-y-1">
       <span className="font-medium">日报模板：</span>
       {summary.blockTitles.length > 0 ? (
-        <ul aria-label="内容块标题" className="ml-5 list-disc space-y-0.5 text-sm text-[var(--text-2)]">
+        <ul aria-label="内容块标题" className="ml-5 [overflow-wrap:anywhere] list-disc space-y-0.5 text-sm text-[var(--text-2)]">
           {summary.blockTitles.map((title) => (
             <li key={`${config.id}-${title}`}>
               {title}
@@ -377,6 +378,7 @@ export function AiSettingsPanel({ initialSettings, mode, initialPromptType = "it
   const [editingPromptConfig, setEditingPromptConfig] = useState<AdminPromptConfig | null>(null);
   const [promptForm, setPromptForm] = useState<PromptFormState>(buildEmptyPromptForm("item_understanding"));
   const [showPromptAdvanced, setShowPromptAdvanced] = useState(false);
+  const [templateInvalid, setTemplateInvalid] = useState(false);
   const [promptSaving, setPromptSaving] = useState(false);
   const [showPromptPreview, setShowPromptPreview] = useState<AdminPromptConfig | null>(null);
   const [deleteModalState, setDeleteModalState] = useState<DeleteModalState>(null);
@@ -655,6 +657,7 @@ export function AiSettingsPanel({ initialSettings, mode, initialPromptType = "it
     setPromptModalMode("create");
     setPromptForm(buildEmptyPromptForm(selectedPromptType));
     setShowPromptAdvanced(false);
+    setTemplateInvalid(false);
     setShowPromptModal(true);
   };
 
@@ -679,6 +682,7 @@ export function AiSettingsPanel({ initialSettings, mode, initialPromptType = "it
       isDefault: config.isDefault,
     });
     setShowPromptAdvanced(false);
+    setTemplateInvalid(false);
     setShowPromptModal(true);
   };
 
@@ -702,6 +706,7 @@ export function AiSettingsPanel({ initialSettings, mode, initialPromptType = "it
       isDefault: false,
     });
     setShowPromptAdvanced(false);
+    setTemplateInvalid(false);
     setShowPromptModal(true);
   };
 
@@ -1551,10 +1556,10 @@ export function AiSettingsPanel({ initialSettings, mode, initialPromptType = "it
               ? "复制提示词配置"
               : "创建新提示词配置"
         }
-        widthClassName="max-w-2xl"
+        widthClassName={promptForm.type === "daily_report" ? "max-w-3xl" : "max-w-2xl"}
         panelClassName="max-h-[90vh] overflow-y-auto"
         headerClassName="border-b border-[color:var(--line)] p-6"
-        bodyClassName="space-y-4 p-6"
+        bodyClassName={promptForm.type === "daily_report" ? "space-y-4 p-3 sm:p-6" : "space-y-4 p-6"}
         footerClassName="border-t border-[color:var(--line)] bg-[var(--bg-muted)] p-6"
         footer={
           <div className="flex justify-end gap-2">
@@ -1565,7 +1570,7 @@ export function AiSettingsPanel({ initialSettings, mode, initialPromptType = "it
               onClick={handleSavePromptConfig}
               variant="primary"
               loading={promptSaving}
-              disabled={promptSaving}
+              disabled={promptSaving || templateInvalid}
             >
               {promptModalMode === "edit" ? "保存" : "创建"}
             </Button>
@@ -1578,7 +1583,7 @@ export function AiSettingsPanel({ initialSettings, mode, initialPromptType = "it
             onChange={(event) =>
               setPromptForm((current) => ({ ...current, name: event.target.value }))
             }
-            placeholder="默认内容分析提示词"
+            placeholder={promptForm.type === "daily_report" ? "日报模板名称" : "默认内容分析提示词"}
           />
         </FormBlock>
 
@@ -1590,6 +1595,7 @@ export function AiSettingsPanel({ initialSettings, mode, initialPromptType = "it
             <DailyReportTemplateEditor
               key={`${promptModalMode}-${editingPromptConfig?.id ?? "new"}`}
               value={promptForm.templateJson}
+              onInvalidChange={setTemplateInvalid}
               systemPrompt={promptForm.systemPrompt}
               onChange={(next) =>
                 setPromptForm((current) => ({

@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import {
   compileDailyReportTemplatePrompt,
+  createDailyReportTemplate,
+  stringifyDailyReportTemplate,
   DEFAULT_DAILY_REPORT_TEMPLATE,
   DEFAULT_DAILY_REPORT_TEMPLATE_JSON,
   classifyDailyReportTemplateMigration,
@@ -12,6 +14,38 @@ import {
 } from "@/lib/daily-report/template";
 
 describe("daily report template config", () => {
+  it("keeps legacy JSON, signature and prompt unchanged after editing and clearing quotas", () => {
+    const legacy = parseDailyReportTemplateJson(DEFAULT_DAILY_REPORT_TEMPLATE_JSON)!;
+    legacy.headlineInstruction = "自定义标题";
+    const saved = parseDailyReportTemplateJson(stringifyDailyReportTemplate(legacy))!;
+    expect(saved).toEqual(legacy);
+    const cleared = parseDailyReportTemplateJson(JSON.stringify({
+      ...saved, recommendedTotal: null, maxTotal: null,
+      blocks: saved.blocks.map(block => ({ ...block, recommendedItems: null })),
+    }))!;
+    expect(cleared).toEqual(legacy);
+    expect(getDailyReportTemplateSignature(cleared)).toEqual(getDailyReportTemplateSignature(legacy));
+    expect(compileDailyReportTemplatePrompt(cleared)).toEqual(compileDailyReportTemplatePrompt(legacy));
+    const fresh = createDailyReportTemplate();
+    expect(fresh.blocks.filter(b => b.type === "section").map(b => [b.minItems, b.recommendedItems, b.maxItems]))
+      .toEqual([[3,5,10], [2,5,8], [0,3,5], [1,4,6], [0,3,5], [0,5,8]]);
+    expect(DEFAULT_DAILY_REPORT_TEMPLATE_JSON).not.toMatch(/recommended|maxTotal/);
+  });
+
+  it.each([
+    { recommendedTotal: 0 }, { maxTotal: -1 }, { maxTotal: 1.5 }, { recommendedTotal: "30" },
+    { maxTotal: "" }, { maxTotal: 4 }, { recommendedTotal: 36 }, { recommendedTotal: 12, maxTotal: 11 },
+    { maxTotal: Number.MAX_SAFE_INTEGER + 1 },
+  ])("rejects invalid totals %j", overrides => {
+    expect(() => parseDailyReportTemplateJson(JSON.stringify({ ...DEFAULT_DAILY_REPORT_TEMPLATE, ...overrides }))).toThrow();
+  });
+
+  it.each([-1, 1.5, "4", "", 0, 6])("rejects invalid section preference %j", recommendedItems => {
+    const template = JSON.parse(DEFAULT_DAILY_REPORT_TEMPLATE_JSON);
+    template.blocks[1].recommendedItems = recommendedItems;
+    expect(() => parseDailyReportTemplateJson(JSON.stringify(template))).toThrow("推荐条数");
+  });
+
   it("compiles the default structured template into the system prompt", () => {
     const prompt = compileDailyReportTemplatePrompt(DEFAULT_DAILY_REPORT_TEMPLATE);
 

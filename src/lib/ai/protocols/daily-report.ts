@@ -1,6 +1,8 @@
+import { suggestDailyReportCounts, withoutSectionPrior } from "@/lib/daily-report/quotas";
 import { normalizeModelResponseText } from "@/lib/ai/response-format";
 import type {
   DailyReportCandidateAssessment,
+  DailyReportPlanningCandidateBrief,
   DailyReportDraft,
   DailyReportModelDraft,
   DailyReportPlanSelection,
@@ -338,7 +340,12 @@ export const buildDailyReportAssessmentTemplate = (template: NormalizedDailyRepo
     recentTopicLookbackDays: recentTopicLookbackDays ?? null,
   });
 
-export const buildDailyReportPlanningTemplate = (template: NormalizedDailyReportTemplate, recentTopicLookbackDays?: number) => {
+export const buildDailyReportPlanningTemplate = (
+    template: NormalizedDailyReportTemplate,
+    recentTopicLookbackDays?: number,
+    briefs: DailyReportPlanningCandidateBrief[] = [],
+  ) => {
+    const suggestions = suggestDailyReportCounts(template, briefs);
     const sections = template.blocks.filter(
       (block): block is DailyReportTemplateSectionBlock => block.type === "section",
     );
@@ -347,7 +354,9 @@ export const buildDailyReportPlanningTemplate = (template: NormalizedDailyReport
       selectionRules: template.selectionRules,
       historyTopicRules: template.recentTopicRules,
       recentTopicLookbackDays: recentTopicLookbackDays ?? null,
+      ...(suggestions ? { guidance: "suggestedItems 为各栏建议主题数，可按内容调整，宁缺毋滥。" } : {}),
       sections: sections.map((section) => ({
+        ...(suggestions ? { suggestedItems: suggestions.get(section.key!) } : {}),
         blockKey: section.key,
         blockTitle: section.title,
         description: section.description,
@@ -362,9 +371,9 @@ export const buildDailyReportWritingTemplate = (template: NormalizedDailyReportT
     schemaVersion: 2,
     headlineInstruction: template.headlineInstruction,
     writingRules: template.globalRules,
-    blocks: selectedBlockKeys && selectedBlockKeys.length > 0
+    blocks: (selectedBlockKeys && selectedBlockKeys.length > 0
       ? template.blocks.filter((block) => block.type === "text" || (block.key && selectedBlockKeys.includes(block.key)))
-      : template.blocks,
+      : template.blocks).map(withoutSectionPrior),
   });
 
 export const getRequiredNotesForBlock = (template: NormalizedDailyReportTemplate, blockKey: string) => {

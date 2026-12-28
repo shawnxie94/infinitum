@@ -31,6 +31,23 @@ const candidate: DailyReportPlanningCandidate = {
 };
 
 describe("daily report staged provider", () => {
+  it.each([undefined, 30])("only gives PLAN adjustable targets with a recommended total %s", async recommendedTotal => {
+    const create = vi.fn().mockResolvedValue({ choices: [{ message: { content: '{"schemaVersion":2,"sections":[]}' } }] });
+    const provider = createAiProvider(
+      { apiKey: "sk-test", baseURL: "https://example.com/v1", model: "test-model" },
+      {}, { chat: { completions: { create } } },
+    );
+    const template = normalizeDailyReportTemplateConfig({ ...DEFAULT_DAILY_REPORT_TEMPLATE, recommendedTotal, maxTotal: 32 });
+    await provider.planDailyReport({ template, candidateBriefs: [
+      { ...candidate, candidateId: 1, suggestedBlockKey: "hot-topics", relevanceScore: 90 },
+    ] });
+    expect(create).toHaveBeenCalledTimes(1);
+    const prompt = create.mock.calls[0][0].messages[1].content;
+    if (recommendedTotal) expect(prompt).toContain('"suggestedItems":1');
+    else expect(prompt).not.toContain("suggestedItems");
+    expect(prompt).not.toMatch(/recommendedItems|recommendedTotal|权重/);
+  });
+
   it("uses isolated ASSESS/PLAN/WRITE calls and repairs WRITE in the same context", async () => {
     const completion = (content: string) => ({
       choices: [{ message: { content } }],
@@ -142,6 +159,7 @@ describe("daily report staged provider", () => {
     const planCall = create.mock.calls[1]?.[0];
     const planUserPrompt = planCall?.messages?.[1]?.content as string;
     const planSystemPrompt = planCall?.messages?.[0]?.content as string;
+    expect(planUserPrompt).not.toMatch(/suggestedItems|recommendedItems|maxTotal/);
     expect(planUserPrompt).toContain('"sections"');
     expect(planUserPrompt).toContain('"sections":[{"blockKey"');
     expect(planUserPrompt).toContain('"blockKey":"hot-topics"');

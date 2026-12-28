@@ -996,6 +996,16 @@ describe("AdminSettingsPanel", () => {
 
     expect(within(dialog).queryByLabelText("温度")).not.toBeInTheDocument();
 
+    const total = within(dialog).getByLabelText("日报推荐总量");
+    const maximum = within(dialog).getByLabelText("日报最大总量");
+    expect(total).toHaveValue("30");
+    expect(maximum).toHaveValue("35");
+    fireEvent.change(maximum, { target: { value: "29" } });
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("不能超过");
+    expect(within(dialog).getByRole("button", { name: "创建" })).toBeDisabled();
+    fireEvent.change(maximum, { target: { value: "35" } });
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    fireEvent.change(within(dialog).getByLabelText("其他值得看 推荐条数"), { target: { value: "0" } });
     const dragHandles = within(dialog).getAllByTitle("拖动调整顺序");
     const dataTransfer = {
       effectAllowed: "",
@@ -1025,7 +1035,8 @@ describe("AdminSettingsPanel", () => {
     if (!template) throw new Error("日报模板 JSON 无法解析");
     expect(template.headlineInstruction).toContain("热点事件");
     expect(template.recentTopicRules[0]).toContain("历史主题召回窗口");
-    expect(template.blocks[0].title).toBe("其他值得看");
+    expect(template).toMatchObject({ recommendedTotal: 30, maxTotal: 35 });
+    expect(template.blocks[0]).toMatchObject({ title: "其他值得看", recommendedItems: 0 });
   });
 
   it("confirms before deleting a daily report content block", async () => {
@@ -1042,12 +1053,12 @@ describe("AdminSettingsPanel", () => {
     await user.click(screen.getAllByRole("button", { name: /创建配置/i })[0]);
     const dialog = screen.getByRole("dialog", { name: "创建新提示词配置" });
 
-    expect(within(dialog).getByRole("button", { name: "摘要单段内容收起" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "摘要展开" })).toBeInTheDocument();
 
     await user.click(within(dialog).getAllByTitle("删除内容块")[0]);
     const confirmDialog = screen.getByRole("dialog", { name: "删除内容块" });
     expect(within(confirmDialog).getByText("确定要删除「摘要」吗？删除后需要重新添加并配置。")).toBeInTheDocument();
-    expect(within(dialog).getByRole("button", { name: "摘要单段内容收起" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "摘要展开" })).toBeInTheDocument();
 
     await user.click(within(confirmDialog).getByRole("button", { name: "取消" }));
     expect(screen.queryByRole("dialog", { name: "删除内容块" })).not.toBeInTheDocument();
@@ -1055,7 +1066,7 @@ describe("AdminSettingsPanel", () => {
     await user.click(within(dialog).getAllByTitle("删除内容块")[0]);
     await user.click(within(screen.getByRole("dialog", { name: "删除内容块" })).getByRole("button", { name: "删除" }));
 
-    expect(within(dialog).queryByRole("button", { name: "摘要单段内容收起" })).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: "摘要展开" })).not.toBeInTheDocument();
   });
 
   it("shows the daily report template structure in cards and preview", async () => {

@@ -16,7 +16,8 @@ import {
   validateDailyReportPlan,
   validateDailyReportPlanSectionQuantities,
 } from "@/lib/daily-report/planning";
-import { normalizeDailyReportTemplateConfig } from "@/lib/daily-report/template";
+import { suggestDailyReportCounts } from "@/lib/daily-report/quotas";
+import { createDailyReportTemplate, normalizeDailyReportTemplateConfig } from "@/lib/daily-report/template";
 import type {
   DailyReportCandidateAssessment,
   DailyReportPlanningCandidate,
@@ -118,6 +119,52 @@ function orderedTemplate() {
 }
 
 describe("daily report planning contracts", () => {
+  it.each([
+    { scores: [100, 50], prior: [1, 3], total: 20, expected: [11, 9] },
+    { scores: [100, 50], prior: [0, 0], total: 10, expected: [8, 2] },
+    { scores: [0, 0], prior: [1, 3], total: 8, expected: [2, 6] },
+    { scores: [0, 0], prior: [0, 0], total: 5, expected: [3, 2] },
+    { scores: [100, 0], prior: [1, 0], total: 9, expected: [4, 5], cap: 4 },
+    { scores: [0, 100], prior: [0, 1], total: 9, expected: [2, 7], min: 2 },
+    { scores: [90, 90], prior: [1, 1], total: 9, expected: [2, 2], supply: 2 },
+  ])("distributes bounded shares %j", ({ scores, prior, total, expected, cap, min, supply = 20 }) => {
+    const config = orderedTemplate();
+    const sections = config.blocks.filter(b => b.type === "section");
+    const briefs = sections.flatMap((block, index) => {
+      Object.assign(block, { key: "custom-" + index, required: false, minItems: index ? 0 : min ?? 0,
+        recommendedItems: prior[index] || undefined, maxItems: index ? null : cap ?? null });
+      return Array.from({ length: supply }, (_, n) => ({
+        candidateId: index * 100 + n, suggestedBlockKey: block.key, relevanceScore: scores[index],
+      }));
+    });
+    expect(suggestDailyReportCounts({ ...config, maxTotal: total }, briefs)).toBeNull();
+    config.recommendedTotal = total;
+    briefs.push(briefs[0], { candidateId: 500, suggestedBlockKey: "unknown", relevanceScore: 100 });
+    expect([...suggestDailyReportCounts(config, briefs)!.values()]).toEqual(expected);
+    expect([...suggestDailyReportCounts(config, briefs.reverse())!.values()]).toEqual(expected);
+  });
+
+  it("allocates 30 from six priors summing to 25", () => {
+    const config = normalizeDailyReportTemplateConfig(createDailyReportTemplate());
+    const briefs = config.blocks.filter(b => b.type === "section").flatMap((block, index) =>
+      Array.from({ length: 12 }, (_, n) => ({ candidateId: index * 12 + n, suggestedBlockKey: block.key, relevanceScore: 80 })));
+    expect([...suggestDailyReportCounts(config, briefs)!.values()]).toEqual([6, 6, 4, 5, 4, 5]);
+  });
+
+  it("reserves minima then ranks across sections, counting merged sources once", () => {
+    const config = { ...orderedTemplate(), maxTotal: 2 };
+    const candidates = [10, 15, 99, 95, 80].map((candidateScore, i) => candidate(i+1, { candidateScore }));
+    const assessments = candidates.map(c => assessment(c.id));
+    const raw = materializeDailyReportPlan({ schemaVersion: 2, sections: [
+      { blockKey: "hot-topics", topics: [{ candidateIds: [1] }, { candidateIds: [2] }] },
+      { blockKey: "changes-practice", topics: [{ candidateIds: [5] }, { candidateIds: [3, 4] }] },
+    ] });
+    const { plan, audit } = orderAndLimitDailyReportPlanWithAudit(raw, config, candidates, assessments);
+    expect(plan.sections.map(row => row.topics.map(t => t.candidateIds))).toEqual([[[2]], [[3, 4]]]);
+    expect(audit).toMatchObject({ inputTopicCount: 4, outputTopicCount: 2, truncatedTopicCount: 2 });
+    expect(validateDailyReportPlan(raw, candidates, assessments, config).map(v => v.code)).toContain("plan_max_total");
+  });
+
   it("uses null batch size as one complete batch and fixed positive sizes", () => {
     const candidates = [candidate(1), candidate(2), candidate(3), candidate(4), candidate(5)];
     expect(splitDailyReportCandidates(candidates, null).map((batch) => batch.map((item) => item.id))).toEqual([[1, 2, 3, 4, 5]]);
@@ -434,13 +481,14 @@ describe("daily report planning contracts", () => {
       ],
     };
 
-    expect(validateDailyReportDraft(draft, plan, [candidate(1), candidate(2)], template())).toEqual([]);
+    expect(validateDailyReportDraft(draft, plan, [candidate(1), candidate(2)], { ...template(), maxTotal: 1 })).toEqual([]);
     expect(validateDailyReportDraft({
       ...draft,
       blocks: draft.blocks.map((block) => block.type === "section"
         ? { ...block, items: [...block.items, { ...block.items[0], title: "重复主题" }] }
         : block),
-    }, plan, [candidate(1), candidate(2)], template()).map((violation) => violation.code)).toContain("draft_duplicate_topic");
+    }, plan, [candidate(1), candidate(2)], { ...template(), maxTotal: 1 }).map((violation) => violation.code))
+      .toEqual(expect.arrayContaining(["draft_duplicate_topic", "draft_max_total"]));
   });
 
   it("merges REPAIR notes without changing body or source mapping", () => {

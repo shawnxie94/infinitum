@@ -528,7 +528,7 @@ export function orderAndLimitDailyReportPlanWithAudit(
   const fallbackBlockOrder = blockOrder.size;
   let topicSequence = 0;
   const audits: DailyReportPlanningAuditSection[] = [];
-  const sections = plan.sections
+  const ranked = plan.sections
     .map((section, index) => ({ section, index }))
     .sort((left, right) => (
       (blockOrder.get(left.section.blockKey) ?? fallbackBlockOrder) - (blockOrder.get(right.section.blockKey) ?? fallbackBlockOrder)
@@ -537,42 +537,54 @@ export function orderAndLimitDailyReportPlanWithAudit(
     .map(({ section }) => {
       const block = sectionBlocksByTemplate.find((candidate) => candidate.key === section.blockKey);
       const topics = [...section.topics].sort((left, right) => compareDailyReportTopics(left, right, candidates, assessments));
-      const retainedTopics = block?.maxItems != null ? topics.slice(0, block.maxItems) : topics;
-      const truncatedTopics = block?.maxItems != null ? topics.slice(block.maxItems) : [];
-      const topicAudit = (topic: DailyReportPlanTopic, retained: boolean, topicId: string | null): DailyReportPlanningAuditTopic => ({
-        topicId,
-        candidateIds: [...topic.candidateIds],
-        topicPriority: getDailyReportTopicPriority(topic, candidates, assessments),
-        priorityComponents: getDailyReportTopicPriorityComponents(topic, candidates, assessments) ?? {
-          candidateScore: 0,
-          relevanceScore: 0,
-          qualityScore: 0,
-          evidenceBonus: 0,
-          freshnessBonus: 0,
-          followUpBonus: 0,
-        },
-        retained,
-      });
-      const sectionTopics = retainedTopics.map((topic) => ({
-        ...topic,
-        topicId: `topic-${++topicSequence}`,
-      }));
-      audits.push({
-        blockKey: section.blockKey,
-        maxItems: block?.maxItems ?? null,
-        inputTopicCount: topics.length,
-        outputTopicCount: sectionTopics.length,
-        truncatedTopicCount: truncatedTopics.length,
-        topics: [
-          ...sectionTopics.map((topic) => topicAudit(topic, true, topic.topicId)),
-          ...truncatedTopics.map((topic) => topicAudit(topic, false, null)),
-        ],
-      });
-      return {
-        ...section,
-        topics: sectionTopics,
-      };
+      const limit = Math.min(topics.length, block?.maxItems ?? Infinity);
+      return { block, section, topics, limit, keep: Math.min(limit, block?.minItems ?? 0) };
     });
+  if (template.maxTotal != null) {
+    const reserved = ranked.reduce((sum, row) => sum + row.keep, 0);
+    if (reserved > template.maxTotal) throw new Error("日报最大总量不足以满足栏目最少条数。");
+    const extras = ranked.flatMap(row => row.topics.slice(row.keep, row.limit).map(topic => ({ row, topic })));
+    extras.sort((a, b) => compareDailyReportTopics(a.topic, b.topic, candidates, assessments));
+    for (const { row } of extras.slice(0, template.maxTotal - reserved)) row.keep++;
+  }
+  const sections = ranked.map(({ block, section, topics, limit, keep }) => {
+    const count = template.maxTotal == null ? limit : keep;
+    const retainedTopics = topics.slice(0, count);
+    const truncatedTopics = topics.slice(count);
+    const topicAudit = (topic: DailyReportPlanTopic, retained: boolean, topicId: string | null): DailyReportPlanningAuditTopic => ({
+      topicId,
+      candidateIds: [...topic.candidateIds],
+      topicPriority: getDailyReportTopicPriority(topic, candidates, assessments),
+      priorityComponents: getDailyReportTopicPriorityComponents(topic, candidates, assessments) ?? {
+        candidateScore: 0,
+        relevanceScore: 0,
+        qualityScore: 0,
+        evidenceBonus: 0,
+        freshnessBonus: 0,
+        followUpBonus: 0,
+      },
+      retained,
+    });
+    const sectionTopics = retainedTopics.map((topic) => ({
+      ...topic,
+      topicId: `topic-${++topicSequence}`,
+    }));
+    audits.push({
+      blockKey: section.blockKey,
+      maxItems: block?.maxItems ?? null,
+      inputTopicCount: topics.length,
+      outputTopicCount: sectionTopics.length,
+      truncatedTopicCount: truncatedTopics.length,
+      topics: [
+        ...sectionTopics.map((topic) => topicAudit(topic, true, topic.topicId)),
+        ...truncatedTopics.map((topic) => topicAudit(topic, false, null)),
+      ],
+    });
+    return {
+      ...section,
+      topics: sectionTopics,
+    };
+  });
   return {
     plan: { ...plan, sections },
     audit: {
@@ -963,6 +975,9 @@ export function validateDailyReportPlan(
     }
   }
   violations.push(...validateDailyReportPlanSectionQuantities(plan, template));
+  if (template.maxTotal != null && assignedTopics.size > template.maxTotal) {
+    violations.push({ code: "plan_max_total", stage: "plan", message: `计划超过日报最大总量 ${template.maxTotal}。` });
+  }
   for (const block of sectionBlocks(template)) {
     if (block.required && block.key && !assignedBlocks.has(block.key)) {
       violations.push({ code: "missing_required_block", stage: "plan", blockKey: block.key, message: `计划缺少必需栏目 ${block.title}。` });
@@ -994,6 +1009,7 @@ export function validateDailyReportDraft(
   const seenTextTitles = new Set<string>();
   const seenTopicIds = new Set<string>();
   const sourceIds = new Set<number>();
+  let itemCount = 0;
   for (const rawBlock of blocks) {
     if (!isRecord(rawBlock) || typeof rawBlock.type !== "string") {
       violations.push({ code: "draft_schema", stage: "draft", message: "草稿 block 必须包含 type。" });
@@ -1039,6 +1055,7 @@ export function validateDailyReportDraft(
       continue;
     }
     const items = rawBlock.items as unknown[];
+    itemCount += items.length;
     if (items.length < (templateBlock.minItems ?? 0)) {
       violations.push({ code: "draft_min_items", stage: "draft", blockKey: templateBlock.key, message: `${templateBlock.title} 未达到最小条数。` });
     }
@@ -1120,6 +1137,9 @@ export function validateDailyReportDraft(
         }
       }
     });
+  }
+  if (template.maxTotal != null && itemCount > template.maxTotal) {
+    violations.push({ code: "draft_max_total", stage: "draft", message: `草稿超过日报最大总量 ${template.maxTotal}。` });
   }
   for (const block of templateTextBlocks) {
     if (!seenTextTitles.has(block.title)) {

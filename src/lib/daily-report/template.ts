@@ -20,6 +20,7 @@ export type DailyReportTemplateSectionBlock = {
   description: string;
   required?: boolean;
   minItems?: number;
+  recommendedItems?: number | null;
   maxItems?: number | null;
   item: {
     bodyInstruction: string;
@@ -34,6 +35,8 @@ export type DailyReportTemplateConfig = {
   schemaVersion?: 3;
   headlineInstruction: string;
   minRelevanceScore?: number | null;
+  recommendedTotal?: number | null;
+  maxTotal?: number | null;
   selectionRules: string[];
   recentTopicRules: string[];
   blocks: DailyReportTemplateBlock[];
@@ -384,6 +387,33 @@ function validPositiveInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0;
 }
 
+function assertTemplateQuotas(template: Pick<DailyReportTemplateConfig, "blocks" | "maxTotal" | "recommendedTotal">) {
+  const { recommendedTotal, maxTotal } = template;
+  for (const [label, count] of [["日报推荐总量", recommendedTotal], ["日报最大总量", maxTotal]] as const) {
+    if (count != null && (!Number.isSafeInteger(count) || count < 1)) {
+      throw new Error(`${label}必须是正整数。`);
+    }
+  }
+  if (recommendedTotal != null && maxTotal != null && recommendedTotal > maxTotal) {
+    throw new Error("日报推荐总量不能超过最大总量。");
+  }
+  let minimum = 0;
+  let capacity = 0;
+  for (const block of template.blocks) {
+    if (block?.type !== "section") continue;
+    const { minItems = 0, recommendedItems, maxItems } = block;
+    if (recommendedItems != null && (!Number.isSafeInteger(recommendedItems) ||
+      recommendedItems < minItems || (maxItems != null && recommendedItems > maxItems))) {
+      throw new Error(`${block.title} 推荐条数必须是最少与最多条数之间的非负整数。`);
+    }
+    minimum += minItems;
+    capacity += maxItems ?? Infinity;
+  }
+  if (maxTotal != null && maxTotal < minimum) throw new Error(`日报最大总量不能低于各栏最少条数之和（${minimum}）。`);
+  if (recommendedTotal != null && recommendedTotal < minimum) throw new Error(`日报推荐总量不能低于各栏最少条数之和（${minimum}）。`);
+  if (recommendedTotal != null && recommendedTotal > capacity) throw new Error(`日报推荐总量超过各栏容量（${capacity}）。`);
+}
+
 function validMinRelevanceScore(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 100;
 }
@@ -483,6 +513,7 @@ export function assertStrictV3TemplateShape(value: unknown): void {
       if (typeof noteRecord.instruction !== "string" || !noteRecord.instruction.trim()) throw new Error(`${block.title}.${noteRecord.label} 要求不能为空。`);
     }
   }
+  assertTemplateQuotas(template as DailyReportTemplateConfig);
   if (new Set(sectionKeys).size !== sectionKeys.length) throw new Error("日报模板 section key 必须唯一。");
 }
 
@@ -507,10 +538,13 @@ export function normalizeDailyReportTemplateConfig(value: unknown): NormalizedDa
     return rules.map((rule) => rule.trim()).filter(Boolean);
   };
   assertValidMinRelevanceScore(input.minRelevanceScore);
+  if (rawVersion !== DAILY_REPORT_TEMPLATE_SCHEMA_VERSION) assertTemplateQuotas({ ...input, blocks: sourceBlocks });
 
   return {
     schemaVersion: DAILY_REPORT_TEMPLATE_SCHEMA_VERSION,
     headlineInstruction: nonEmptyText(input.headlineInstruction, DEFAULT_DAILY_REPORT_TEMPLATE.headlineInstruction),
+    ...(input.recommendedTotal != null ? { recommendedTotal: input.recommendedTotal } : {}),
+    ...(input.maxTotal != null ? { maxTotal: input.maxTotal } : {}),
     ...(input.minRelevanceScore !== undefined ? { minRelevanceScore: input.minRelevanceScore } : {}),
     // v2/无版本历史输入：selectionRules 缺省保持空数组，AI 默认策略只经官方默认升级路径写入。
     selectionRules: normalizeRules(input.selectionRules, [], "选题规则"),
@@ -529,6 +563,7 @@ export function normalizeDailyReportTemplateConfig(value: unknown): NormalizedDa
           description: nonEmptyText(block.description, "输出该栏目内容。"),
           required: typeof block.required === "boolean" ? block.required : false,
           minItems,
+          ...(block.recommendedItems != null ? { recommendedItems: block.recommendedItems } : {}),
           maxItems: maxItems == null ? null : Math.max(minItems, maxItems),
           item: {
             bodyInstruction: bodyRequired
@@ -704,6 +739,7 @@ export function validateDailyReportTemplateConfig(
   if (!Array.isArray(template.globalRules)) {
     throw new Error("正文写作规则必须是数组。");
   }
+  assertTemplateQuotas(template);
   return template;
 }
 
@@ -941,3 +977,22 @@ export function stringifyDailyReportTemplate(template: DailyReportTemplateConfig
 }
 
 export const DEFAULT_DAILY_REPORT_TEMPLATE_JSON = stringifyDailyReportTemplate(DEFAULT_DAILY_REPORT_TEMPLATE);
+
+// Only the create action opts into these settings. Legacy seeds and fallbacks stay unchanged.
+export function createDailyReportTemplate(): DailyReportTemplateConfig {
+  const template = cloneDefaultTemplate();
+  const presets = new Map<string, [number, number, number]>([
+    ["hot-topics", [3, 5, 10]],
+    ["changes-practice", [2, 5, 8]],
+    ["security-risk", [0, 3, 5]],
+    ["open-source-tools", [1, 4, 6]],
+    ["data-insights", [0, 3, 5]],
+    ["other-worth-reading", [0, 5, 8]],
+  ]);
+  for (const block of template.blocks) {
+    if (block.type !== "section") continue;
+    const preset = presets.get(block.key ?? "");
+    if (preset) [block.minItems, block.recommendedItems, block.maxItems] = preset;
+  }
+  return { ...template, recommendedTotal: 30, maxTotal: 35 };
+}

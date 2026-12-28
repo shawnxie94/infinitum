@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
+import { updatePromptConfig } from "@/lib/settings/prompt-config-service";
 import { prisma } from "@/lib/db";
 import { generateDailyReport } from "@/lib/daily-report/service";
 import { getDailyReportByDate } from "@/lib/daily-report/repository";
@@ -105,11 +106,20 @@ describe("domain-adaptable daily report generation (controlled)", () => {
 
   const cases: Array<{
     name: string;
+    maxTotal?: number;
     templateJson: string;
     blockPlan: string[];
     expectTitles: string[];
     forbiddenTitles: string[];
   }> = [
+    {
+      name: "finance v3 with a standalone hard cap",
+      templateJson: financeTemplateJson,
+      maxTotal: 3,
+      blockPlan: financeBlockPlan,
+      expectTitles: [],
+      forbiddenTitles: ["热点事件", "今日焦点"],
+    },
     {
       name: "finance v3 template",
       templateJson: financeTemplateJson,
@@ -141,7 +151,24 @@ describe("domain-adaptable daily report generation (controlled)", () => {
         ? permissiveTemplate(testCase.templateJson)
         : permissiveTemplate(promptConfig.templateJson!);
       const template = JSON.parse(templateJson) as { selectionRules: string[] };
-      await prisma.promptConfig.update({ where: { id: promptConfig.id }, data: { templateJson } });
+      await updatePromptConfig(promptConfig.id, {
+        name: promptConfig.name, type: "daily_report", isEnabled: true, isDefault: true,
+        templateJson: JSON.stringify({ ...template, maxTotal: testCase.maxTotal }),
+      });
+      if (testCase.maxTotal) {
+        await prisma.promptConfig.updateMany({
+          where: { type: "daily_report_review", isDefault: true },
+          data: { isEnabled: true },
+        });
+        reviewDailyReportMock.mockResolvedValueOnce({
+          verdict: "reject",
+          violations: [{
+            code: "candidate_omitted", severity: "error", message: "遗漏重要事件",
+            evidence: "有未选入的高分候选。", guidance: "重新核对各栏选题。",
+          }],
+          summary: "重新规划",
+        });
+      }
       await createMixedSampleCandidates();
 
       planDailyReportMock.mockImplementation(async ({ candidateBriefs }: { candidateBriefs: Array<{ candidateId: number }> }) => {
@@ -189,8 +216,20 @@ describe("domain-adaptable daily report generation (controlled)", () => {
       const writeInput = writeDailyReportMock.mock.calls[0]?.[0];
       const plannedCount = planDailyReportMock.mock.calls[0]?.[0]?.candidateBriefs.length ?? 0;
       expect(plannedCount).toBeGreaterThanOrEqual(6);
-      expect(writeInput?.selectedTopics.length).toBeGreaterThanOrEqual(6);
-      expect(writeInput?.selectedTopics.length).toBeGreaterThanOrEqual(plannedCount - 1);
+      if (testCase.maxTotal) {
+        expect(result.reviewStatus).toBe("passed");
+        expect(result.reviewRetryStage).toBe("plan");
+        expect(planDailyReportMock).toHaveBeenCalledTimes(2);
+        expect(writeDailyReportMock).toHaveBeenCalledTimes(2);
+        expect(reviewDailyReportMock).toHaveBeenCalledTimes(2);
+        for (const [input] of [...writeDailyReportMock.mock.calls, ...reviewDailyReportMock.mock.calls]) {
+          expect(input.template.maxTotal).toBe(testCase.maxTotal);
+          expect(input.selectedTopics).toHaveLength(testCase.maxTotal);
+        }
+      } else {
+        expect(writeInput.template).not.toHaveProperty("maxTotal");
+        expect(writeInput.selectedTopics.length).toBeGreaterThanOrEqual(Math.max(6, plannedCount - 1));
+      }
       expect(writeInput?.selectedTopics.length).toBeLessThanOrEqual(plannedCount);
 
       const detail = await getDailyReportByDate(REPORT_DATE, true);
@@ -200,7 +239,8 @@ describe("domain-adaptable daily report generation (controlled)", () => {
       for (const expectTitle of testCase.expectTitles) expect(titles).toContain(expectTitle);
       for (const forbiddenTitle of testCase.forbiddenTitles) expect(titles).not.toContain(forbiddenTitle);
       const sectionItems = content.blocks.flatMap((block) => block.items ?? []);
-      expect(sectionItems.length).toBeGreaterThanOrEqual(plannedCount - 1);
+      if (testCase.maxTotal) expect(sectionItems).toHaveLength(testCase.maxTotal);
+      else expect(sectionItems.length).toBeGreaterThanOrEqual(plannedCount - 1);
     });
   }
 });

@@ -510,7 +510,7 @@ export function createAiProvider(
           "PLAN",
           DAILY_REPORT_STAGE_INSTRUCTIONS.PLAN,
           {
-            template: buildDailyReportPlanningTemplate(input.template, input.recentTopicLookbackDays),
+            template: buildDailyReportPlanningTemplate(input.template, input.recentTopicLookbackDays, input.candidateBriefs),
             input: {
               candidateBriefs: input.candidateBriefs,
               recentTopics: (input.recentTopics ?? []).map(compactDailyReportRecentTopic),

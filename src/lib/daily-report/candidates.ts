@@ -4,6 +4,7 @@ import { getDailyReportDateRange } from "@/lib/daily-report/date";
 import { listDailyReportCandidates } from "@/lib/daily-report/repository";
 import { type DailyReportCandidate, type DailyReportCandidateCoverageDTO, type DailyReportModelDraft, type DailyReportPlanningAudit, type DailyReportContent, type DailyReportReviewInput, type DailyReportItem } from "@/lib/daily-report/types";
 import { buildDailyReportCandidateBriefs, buildDailyReportSelectedTopics } from "@/lib/daily-report/planning";
+import { withoutSectionPrior } from "@/lib/daily-report/quotas";
 import { normalizeDailyReportTemplateConfig } from "@/lib/daily-report/template";
 import { listEventBriefingEntriesForDailyReport } from "@/lib/events/service";
 import type { EventBriefingEntryDTO, EventBriefingItemDTO } from "@/lib/events/types";
@@ -369,6 +370,8 @@ export function buildDailyReportReviewContext(input: {
     .filter((candidate) => !selectedIds.has(candidate.candidateId))
     .sort((left, right) => right.candidateScore - left.candidateScore || left.candidateId - right.candidateId);
 
+  const template = { ...input.template, blocks: input.template.blocks.map(withoutSectionPrior) };
+  delete template.recommendedTotal;
   return {
     date: input.date,
     draft: input.draft,
@@ -388,7 +391,7 @@ export function buildDailyReportReviewContext(input: {
       selectedCount: input.selectedTopics.length,
       selectedByBlock,
     },
-    template: input.template,
+    template,
   };
 }
 
