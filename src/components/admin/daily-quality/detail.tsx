@@ -1,5 +1,5 @@
 import type { QualityDay } from "@/lib/daily-report/quality-query";
-import { label, ratio, duration, stages, type Navigate } from "./shared";
+import { label, ratio, duration, stageName, type Navigate } from "./shared";
 import s from "./quality.module.css";
 
 const columns = ["栏目", "供给候选", "最低", "推荐", "动态建议", "提名", "保留", "实际", "上限"];
@@ -32,7 +32,7 @@ export function Detail({ data, go }: { data: QualityDay; go: Navigate }) {
           低相关引用<b>{ratio(t.low)}</b>
         </button>
         <button onClick={() => filter("published")}>
-          主题 / 引用编号 / 来源行
+          <span>主题 / 引用编号 / 来源行</span>
           <b>
             {t.topics ?? "未知"} / {t.cited ?? "未知"} / {t.sources ?? "未知"}
           </b>
@@ -45,15 +45,23 @@ export function Detail({ data, go }: { data: QualityDay; go: Navigate }) {
             <span key={k}>
               {funnel[k]}
               <b>{t[k] ?? "未知"}</b>
+              {t.pool != null && t.pool > 0 && t[k] != null && t[k] <= t.pool && (
+                <i aria-hidden="true" style={{ width: (t[k] / t.pool) * 100 + "%" }} />
+              )}
             </span>
           ))}
         </div>
+        <h3>候选最终阶段</h3>
         <div className={s.tags}>
           {Object.entries(t.counts).map(([key, n]) => (
             <button key={key} onClick={() => filter(key)}>
-              {stages[key] ?? key} {n}
+              {stageName(key, t.referencesKnown)} {n}
             </button>
           ))}
+        </div>
+        <div className={s.tags}>
+          <button onClick={() => filter("topMiss")}>前十未选</button>
+          <button onClick={() => filter("hotMiss")}>热点未选</button>
           <button onClick={() => filter("missing")}>引用缺来源行 {t.missingSource ?? "未知"}</button>
         </div>
         {!t.referencesKnown && t.topics != null && (
@@ -63,7 +71,7 @@ export function Detail({ data, go }: { data: QualityDay; go: Navigate }) {
         )}
       </section>
       <section>
-        <h2>分栏供给与主题数</h2>
+        <h2>分栏主题数与候选供给</h2>
         {t.breakdown.length ? (
           <div className={s.table}>
             <table>
@@ -103,14 +111,18 @@ export function Detail({ data, go }: { data: QualityDay; go: Navigate }) {
       </section>
       <section>
         <h2>运行与审核</h2>
-        <p>
-          成稿模型 {m.model || "未知"}　耗时 {duration(elapsed)}　实际调用{" "}
-          {task?.calls ?? m.usage?.actual ?? "未知"}　任务 {label(task?.status)}
+        <p className={s.facts}>
+          <span>成稿模型 {m.model || "未知"}</span>
+          <span>耗时 {duration(elapsed)}</span>
+          <span>实际调用 {task?.calls ?? m.usage?.actual ?? "未知"}</span>
+          <span>任务 {label(task?.status)}</span>
         </p>
-        <p>
-          审核 {label(t.review)} · 尝试 {m.reviewAttempts ?? "未知"} 次　重试阶段 {label(m.retryStage)}
-          　写作重试 {String(m.write?.writeRetryCount ?? "未知")}　修复{" "}
-          {String(m.write?.repairCount ?? "未知")}
+        <p className={s.facts}>
+          <span>审核 {label(t.review)}</span>
+          <span>尝试 {m.reviewAttempts ?? "未知"} 次</span>
+          <span>重试阶段 {label(m.retryStage)}</span>
+          <span>写作重试 {String(m.write?.writeRetryCount ?? "未知")}</span>
+          <span>修复 {String(m.write?.repairCount ?? "未知")}</span>
         </p>
         {data.outcome === "skipped" && m.reason && <p>{m.reason}</p>}
         {m.failedStage && <p>失败阶段 · {label(m.failedStage)}</p>}

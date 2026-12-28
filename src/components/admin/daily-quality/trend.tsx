@@ -49,6 +49,7 @@ export function Trend({ params, go, open }: Navigation & Open) {
           ))}
         </div>
         <form
+          className={s.range}
           key={query.toString()}
           onSubmit={(e) => {
             e.preventDefault();
@@ -81,6 +82,12 @@ function Series({
   const byDate = new Map(points.map((p) => [p.date, p]));
   const dates = Array.from({ length: data.days }, (_, i) => addEventBriefingDays(data.from, i));
   const max = Math.max(1, ...points.map((p) => p.totals?.topics ?? 0));
+  const duplicateRate =
+    sums.duplicateDenominator == null ? null : [sums.duplicateNumerator, sums.duplicateDenominator];
+  const usageSources = ["provider", "estimated", "mixed", "unknown"].filter(
+    (key) => knownDays["tokens_" + key],
+  );
+  const tokenDays = usageSources.reduce((n, key) => n + knownDays["tokens_" + key], 0);
   const sections = new Map<string, number>();
   const reviews = new Map<string, number>();
   for (const { totals: t } of points) {
@@ -170,21 +177,31 @@ function Series({
               );
             })}
           </div>
-          <small aria-live="polite">
-            {point?.totals
-              ? `审核${label(point.totals.review)}　耗时 ${duration(point.duration)}　调用 ${point.calls ?? "未知"}　历史去重 ${point.totals.counts.recent_duplicate ?? "未知"}`
-              : describe(selected ?? "")}
+          <small className={s.facts} aria-live="polite">
+            {point?.totals ? (
+              <>
+                <span>审核{label(point.totals.review)}</span>
+                <span>耗时 {duration(point.duration)}</span>
+                <span>调用 {point.calls ?? "未知"}</span>
+                <span>历史去重 {point.totals.counts.recent_duplicate ?? "未知"}</span>
+              </>
+            ) : (
+              describe(selected ?? "")
+            )}
           </small>
           <section>
             <h2>重复候选与分栏</h2>
-            <div className={s.row}>
-              {["current_duplicate", "recent_duplicate", "assess_duplicate"].map((k) => (
+            <div className={s.facts}>
+              <strong title="评估重复候选数 / 已评估候选数">评估判重率 {ratio(duplicateRate)}</strong>
+              <span>{knownDays.duplicateDenominator ?? 0} 期可核</span>
+            </div>
+            <p className={s.facts}>
+              {["current_duplicate", "recent_duplicate"].map((k) => (
                 <span key={k}>
-                  {label(k)} {sums["stage_" + k] ?? "未知"}{" "}
-                  <small>{knownDays["stage_" + k] ?? 0} 期可核</small>
+                  {label(k)} {sums["stage_" + k] ?? "未知"} · {knownDays["stage_" + k] ?? 0} 期
                 </span>
               ))}
-            </div>
+            </p>
             {[...sections].map(([key, n]) => (
               <div className={s.bar} key={key}>
                 <span>{key}</span>
@@ -195,7 +212,25 @@ function Series({
           </section>
           <section>
             <h2>审核与配置变更</h2>
-            <p>{[...reviews].map(([key, n]) => key + " " + n + " 期").join("　")}</p>
+            <p className={s.facts}>
+              {[...reviews].map(([key, n]) => (
+                <span key={key}>
+                  {key} {n} 期
+                </span>
+              ))}
+            </p>
+            <p className={s.facts}>
+              {Object.entries({
+                reviewAttempts: "审核尝试",
+                reviewRetries: "审核重试",
+                writeRetries: "写作重试",
+                repairs: "写作修复",
+              }).map(([key, text]) => (
+                <span key={key}>
+                  {text} {sums[key] == null ? "未知" : `${sums[key]} 次 · ${knownDays[key]} 期`}
+                </span>
+              ))}
+            </p>
             {points.flatMap((p, i) => {
               const prev: Point | undefined = points[i - 1];
               if (!prev) return [];
@@ -221,13 +256,37 @@ function Series({
       )}
       <section>
         <h2>运行与用量</h2>
-        <p>
-          生成任务　{data.runs.map((r) => label(r.status) + " " + r._count).join("　") || "无记录"}　实际调用{" "}
-          {data.runs.length ? data.runs.reduce((n, r) => n + (r._sum.aiCallCountActual ?? 0), 0) : "未知"}
+        <p className={s.facts}>
+          <span>生成任务</span>
+          {data.runs.length
+            ? data.runs.map((r) => (
+                <span key={r.status}>
+                  {label(r.status)} {r._count}
+                </span>
+              ))
+            : "无记录"}
+          <span>
+            实际调用{" "}
+            {data.runs.length && data.runs.every((r) => r._sum.aiCallCountActual != null)
+              ? data.runs.reduce((n, r) => n + r._sum.aiCallCountActual!, 0)
+              : "未知"}
+          </span>
         </p>
-        <p>
-          已刊任务平均耗时 {duration(timed.length ? timed.reduce((a, b) => a + b, 0) / timed.length : null)} ·{" "}
-          {timed.length} 期可核
+        <p className={s.facts}>
+          <span>
+            已刊平均耗时 {duration(timed.length ? timed.reduce((a, b) => a + b, 0) / timed.length : null)} ·{" "}
+            {timed.length} 期
+          </span>
+        </p>
+        <p className={s.facts}>
+          <span>已刊 Token 用量{tokenDays ? "" : "未知"}</span>
+          {usageSources.map((k) => (
+            <span key={k}>
+              {k === "unknown" ? "来源未知" : label(k)} {sums["tokens_" + k].toLocaleString("zh-CN")} ·{" "}
+              {knownDays["tokens_" + k]} 期
+            </span>
+          ))}
+          {tokenDays > 0 && published > tokenDays && <span>缺记录 {published - tokenDays} 期</span>}
         </p>
         {!!data.outcomes.length && (
           <p>未成稿追踪　{data.outcomes.map((o) => label(o.outcome) + " " + o._count).join("　")}</p>

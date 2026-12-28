@@ -1,12 +1,13 @@
 import type { QualityCandidates, QualityDay } from "@/lib/daily-report/quality-query";
 import { Button } from "@/components/ui/button";
-import { label, stages, Pager, Query, type Navigation } from "./shared";
+import { label, stages, stageName, Pager, Query, type Navigation } from "./shared";
 import s from "./quality.module.css";
 
 const filters: Record<string, [string, Record<string, string>]> = {
   top: ["快照前十", { top: "1" }],
   topMiss: ["前十未选", { top: "1", citation: "not_cited" }],
   hot: ["通过且建议热点 ≥90", { hot: "1" }],
+  hotMiss: ["热点未选 ≥90", { hot: "1", citation: "not_cited" }],
   review: ["高相关未选 ≥90", { review: "1" }],
   low: ["已引用低相关", { low: "1" }],
   published: ["正文已引用", { cited: "1" }],
@@ -50,6 +51,7 @@ export function Candidates({ data, params, go, cross }: Navigation & { data: Qua
         </p>
       )}
       <form
+        className={s.filters}
         key={q + "|" + number}
         onSubmit={(e) => {
           e.preventDefault();
@@ -88,9 +90,9 @@ export function Candidates({ data, params, go, cross }: Navigation & { data: Qua
             </option>
           ))}
           <optgroup label="最终阶段">
-            {Object.entries(stages).map(([k, text]) => (
+            {Object.keys(stages).map((k) => (
               <option key={k} value={k}>
-                {text}
+                {stageName(k, data.totals.referencesKnown)}
               </option>
             ))}
           </optgroup>
@@ -120,10 +122,11 @@ export function Candidates({ data, params, go, cross }: Navigation & { data: Qua
                     <strong>
                       {row.number != null ? "#" + row.number : "未编号"}　{row.title}
                     </strong>
-                    <small>
-                      {stages[row.stage] ?? row.stage} · {label(row.citation)}　相关分{" "}
-                      {row.relevance ?? "未知"}　排名分{" "}
-                      {row.score == null ? "未知" : Number(row.score.toFixed(2))}
+                    <small className={s.facts}>
+                      <span>{stageName(row.stage, row.citation !== "unknown")}</span>
+                      {row.stage !== "retained" && <span>{label(row.citation)}</span>}
+                      <span>相关分 {row.relevance ?? "未知"}</span>
+                      <span>排名分 {row.score == null ? "未知" : Number(row.score.toFixed(2))}</span>
                     </small>
                   </summary>
                   <Evidence {...{ row, data, cross }} />
@@ -148,14 +151,17 @@ function Evidence({ row, data, cross }: { row: Row; data: QualityDay; cross: boo
   const event = new URLSearchParams({ date: data.date, ...(e.channelId && { channel: e.channelId }) });
   return (
     <div className={s.evidence}>
-      <p>
-        入池前顺序 {row.poolRank ?? "未知"}　池内频道名次 {e.channelRank ?? "未知"}　快照位置{" "}
-        {row.snapshotRank ?? "未知"}　建议栏目 {blockName(row.suggested)}
+      <p className={s.facts}>
+        <span>入池前顺序 {row.poolRank ?? "未知"}</span>
+        <span>池内频道名次 {e.channelRank ?? "未知"}</span>
+        <span>快照位置 {row.snapshotRank ?? "未知"}</span>
+        <span>建议栏目 {blockName(row.suggested)}</span>
       </p>
       {e.nomination && (
-        <p>
-          规划 · {blockName(e.nomination.block)}　优先分 {e.nomination.priority}　
-          {e.nomination.retained ? "保留" : "裁剪"}
+        <p className={s.facts}>
+          <span>规划 · {blockName(e.nomination.block)}</span>
+          <span>优先分 {e.nomination.priority}</span>
+          <span>{e.nomination.retained ? "主题保留" : "主题裁剪"}</span>
         </p>
       )}
       <div className={cross ? s.compare : ""}>

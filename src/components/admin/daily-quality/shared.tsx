@@ -16,10 +16,15 @@ export const stages: Record<string, string> = {
   global_cut: "总量裁剪",
   cut_unknown: "裁剪原因未知",
   write_omitted: "修复移除",
-  retained: "规划保留",
+  retained: "保留未引用",
   cited: "正文引用",
   unknown: "阶段未知",
 };
+export function stageName(key: string, referencesKnown: boolean) {
+  if (key === "retained" && !referencesKnown) return "保留 · 引用未知";
+  return stages[key] ?? key;
+}
+
 const labels: Record<string, string> = {
   ...stages,
   generated: "已生成",

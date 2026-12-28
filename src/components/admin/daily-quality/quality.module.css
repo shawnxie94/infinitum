@@ -127,10 +127,21 @@
   font-weight: 600;
   margin-top: 4px;
 }
+.kpis button > span {
+  word-break: keep-all;
+  text-wrap: balance;
+}
 .kpis button {
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
+  justify-content: flex-start;
+}
+.kpis b {
+  margin-top: auto;
+  padding-top: 5px;
+}
+.kpis small {
+  margin-bottom: 0;
 }
 .chart {
   display: flex;
@@ -183,10 +194,30 @@
 }
 .funnel span {
   text-align: center;
-  padding: 8px 3px;
+  padding: 8px 3px 12px;
+  position: relative;
+  overflow: hidden;
+  color: var(--text-2);
+}
+.funnel i {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 4px;
+  background: var(--accent);
+}
+.funnel b {
+  color: var(--foreground);
+  font-size: 20px;
+}
+.tags {
+  margin-top: 8px;
+  gap: 6px;
 }
 .tags button {
   font-size: 13px;
+  min-height: 32px;
+  padding: 4px 7px;
 }
 .table {
   overflow: auto;
@@ -234,12 +265,50 @@
   border-bottom: 1px solid var(--line);
   margin: 10px 0;
 }
+.root .facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  align-items: baseline;
+}
+.facts > span {
+  max-width: 100%;
+  text-wrap: balance;
+}
 @media (max-width: 740px) {
+  .root .range,
+  .root .filters {
+    display: grid;
+    width: 100%;
+    gap: 6px;
+  }
+  .root .range {
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto;
+  }
+  .root .range input[type="date"] {
+    width: 100%;
+    padding: 2px;
+    font-size: 12px;
+  }
+  .root .filters {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 0.78fr) auto;
+  }
+  .root .filters :is(input, select) {
+    width: 100%;
+    font-size: 13px;
+    padding: 4px;
+  }
+  .root form button {
+    padding-inline: 7px;
+  }
+  .root .facts {
+    column-gap: 12px;
+  }
   .kpis {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .funnel {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
   .compare {
     grid-template-columns: 1fr;
@@ -308,8 +377,5 @@
     display: block;
     color: var(--text-2);
     font-size: 12px;
-  }
-  .funnel {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 }

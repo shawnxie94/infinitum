@@ -17,7 +17,7 @@
 
 - 已刊按 daily_reports 的状态和当前修订取一次。无修订的历史报告用报告键。恢复、撤回、再发布立即按当前指针生效。失败、取消和跳过单独记入运行记录，同一任务多次失败或跳过覆盖其未成稿记录。部分成稿在正式发布前只可查详情。生成与任务之间可能有多次尝试，实际调用不等于成稿数。
 - 从事件速览上游已排好序的返回集开始。no_daily_evidence 为无法形成当日证据的条目，pool 为成功转换的候选。legacy_daily_report 仅代表旧查询已经截取的池。current_duplicate 和 recent_duplicate 后剩 beforeSampling，未采样为 unsampled，进入快照为 sampled。旧数组缺失的池和配额不可反推。
-- assessed 为有判定的候选，assess_duplicate 优先于 assess_rejected，passed 为有完整判断时的通过数。plan_unselected 仅指通过且未在 PLAN 审计中提名，不能解释动机。nominated 计候选，分栏 nominated/retained 计主题，section_cut 是超过栏目上限的部分，global_cut 是栏内符合上限但被总量裁掉的部分，证据不足为 cut_unknown。write_omitted 为有修复后移除记录的主题对应候选。retained 仍可能在最终去重或改稿中未被引用。stage_* 是候选最终所处阶段，不能和正交指标相加。
+- assessed 为有判定的候选，assess_duplicate 优先于 assess_rejected，passed 为有完整判断时的通过数。plan_unselected 仅指通过且未在 PLAN 审计中提名，不能解释动机。nominated 计候选，分栏 nominated/retained 计主题，section_cut 是超过栏目上限的部分，global_cut 是栏内符合上限但被总量裁掉的部分，证据不足为 cut_unknown。write_omitted 为有修复后移除记录的主题对应候选。候选最终阶段 retained 表示规划保留且不属于前述移除、裁剪、判重等分支，也没有命中正文编号。引用可核时显示“保留未引用”，否则显示“保留 · 引用未知”。该数不能由分栏保留主题数减实际主题数得到。stage_* 是候选最终所处阶段，不能和正交指标相加。
 - topics 按正文条目，cited 按正文 sourceIds 去重，linked 按至少一条对应来源行的被引用编号，missingSource 为已引用但没有对应行的编号，sources 按来源记录行数。citation 为 linked、missing_source、not_cited 或 unknown。单号能对应多行，合题能对应多号。缺行不撤销正文引用。存在无编号主题或无法映射到候选的编号时，覆盖标未知并列出数量。
 - top、hot、low 是 [分子, 分母]。前十为快照前 min(10, sampled) 个候选的正文命中数。热点为通过且 ≥90、建议 hot-topics 的候选被任意栏目引用数。低相关为有分数的已刊候选中 <60 的数量，60 是本监控口径，独立于模板准入分。跨期先加分子分母，分母为零不出比率。高分未选仅供复核。breakdown 的 supply 按通过候选建议栏目，min/recommended/suggested/actual/max 按主题。历史缺失为 null 或缺键。
 - history.matches 保留按已刊主题名、同簇或同条目找到的对照，可能不唯一。generation 表示当次历史输入，published_subset 只取前七天目前仍已刊、生成及发布时间均不晚于原稿的可核对记录，snapshot_only 仅有快照。均不重新执行去重算法。todayDistinct 是当日来源数，addedEvidenceSources 是当日证据样本相对于匹配历史行的来源名差集，受最多三条当日证据、同名来源及历史引用范围影响。factIncrement 未经核验固定为 null。摘要摘录最多 480 字符。配置只保留安全参数及指纹，调用和 token 区分实测、估计及混合，费用未知。
@@ -43,3 +43,6 @@ DATABASE_URL=file:/absolute/path/test.db node_modules/.bin/tsx scripts/backfill-
 - 候选接口补充 `top=1`（快照位置 ≤10）、`hot=1`（通过评估且建议热点、相关分 ≥90）、`cited=1`（含引用缺来源行）。可与标题、阶段及引用状态组合。池内频道名次按记录的候选池顺序分频道计数，仅新投影或重新回算可用，不能还原未入池条目在源频道的名次。
 - 趋势的耗时取已刊版本关联任务起止时间，调用总量按区间内生成任务统计。配置对比仅限相邻已刊点均有记录的字段。指纹变化只表明配置有差异。覆盖率衡量选稿行为，不能推断读者体验。
 - 历史链接打开该日期当前可见的正文，复核以追踪保存的历史摘录为准。历史输入窗口外的报道不能直接判为漏去重。
+
+- 评估判重率仅纳入已评估数等于快照候选数且有评估重复数的已刊版本，按重复候选合计除以已评估候选合计。旧快照仅有排除清单时跳过，采样前判重另列。审核重试按每期审核尝试扣除首次后合计，写作重试与修复分别取原始记录。缺失不补零。
+- 已刊 Token 用量优先取关联任务的分阶段统计，无法核对时回退到生成快照。仅计有实际调用总数、阶段调用合计一致、各调用阶段均有 Token 数的记录。按实测、估计、混合及来源未知分别展示，任务和快照不重复相加。

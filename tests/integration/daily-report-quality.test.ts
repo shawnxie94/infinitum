@@ -406,11 +406,53 @@ describe("daily quality projection", () => {
     expect(await queryDailyQuality(new URLSearchParams("view=trend&from=2025-03-22&to=2025-03-23")))
       .toMatchObject({ sums: { topNumerator: 4, topDenominator: 14, hotNumerator: 1, hotDenominator: 1 },
         knownDays: { hotNumerator: 1 }, points: [{ threshold: null }, { threshold: 0 }] });
-    await prisma.dailyReport.delete({ where: { id: other.id } });
     expect(await query("day")).toMatchObject({ effective: true, totals: { hot: null, pool: null, passed: null } });
     expect(await query("candidates", "q=equal&sort=relevance&page=2&pageSize=100")).toMatchObject({
       total: 101, items: [{ ordinal: 1, evidence: { final: [{ sourceIds: [1, 2] }] } }],
     });
+    expect(await query("runs", "pageSize=1")).toMatchObject({items:[{revisionNo:1}], total:2});
+    const merged = {
+      candidates: candidates.slice(0, 3),
+      review: { status: "passed", attempts: 2 },
+      quality: {
+        assessments: assessments.slice(0, 3).map(a => ({ ...a, isWorthReading: true, historyDecision: "new" })),
+        audit: { sections: [{ blockKey: "test", inputTopicCount: 2, outputTopicCount: 2, topics: [
+          { candidateIds: [1, 2], retained: true }, { candidateIds: [3], retained: true },
+        ] }] },
+        write: { writeRetryCount: 0, repairCount: 1 },
+        usage: { actual: 2, breakdown: [
+          { key: "daily_report_write", actual: 2, totalTokens: 125, tokenUsageSource: "provider" },
+        ] },
+      },
+    };
+    await prisma.dailyReportRevision.update({ where: { id: version.id }, data: { candidateSnapshot: JSON.stringify(merged) } });
+    await projectReport(date, true);
+    expect(await query("day")).toMatchObject({ totals: {
+      nominated: 3, topics: 1, cited: 2, missingSource: 1, counts: { retained: 1, cited: 2 },
+      breakdown: [expect.objectContaining({ retained: 2, actual: 1 })],
+    } });
+    expect(await query("candidates", "stage=retained")).toMatchObject({
+      total: 1, items: [{ number: 3, citation: "not_cited" }],
+    });
+    expect(await queryDailyQuality(new URLSearchParams("view=trend&from=2025-03-22&to=2025-03-23")))
+      .toMatchObject({ sums: { duplicateNumerator: 1, duplicateDenominator: 7, reviewAttempts: 2,
+        reviewRetries: 1, writeRetries: 0, repairs: 1, tokens_provider: 125 },
+        knownDays: { duplicateDenominator: 2, writeRetries: 1, tokens_provider: 1 } });
+    await prisma.dailyReportRevision.update({ where: { id: version.id }, data: {
+      summaryJson: JSON.stringify({ sections: { test: [{ topic: "Unknown", summary: "no refs", sourceIds: [] }] } }),
+      candidateSnapshot: JSON.stringify({ ...merged, quality: { ...merged.quality,
+        assessments: assessments.slice(0, 1), usage: { ...merged.quality.usage, actual: 5 },
+      } }),
+    } });
+    await projectReport(date, true);
+    expect(await query("candidates", "stage=retained")).toMatchObject({
+      total: 3, items: [1, 2, 3].map(number => ({ number, citation: "unknown" })),
+    });
+    expect(await query("candidates", "top=1&citation=not_cited")).toMatchObject({ total: 0 });
+    const incomplete = await query("trend");
+    expect(incomplete).toMatchObject({ points: [{ usage: null }] });
+    expect(incomplete).not.toHaveProperty("sums.duplicateDenominator");
+    await prisma.dailyReport.delete({ where: { id: other.id } });
     await prisma.dailyReport.update({ where: { id: report.id }, data: { status: "draft" } });
     expect(await query("trend")).toMatchObject({ published: 0 });
     await prisma.dailyReport.delete({ where: { id: report.id } });

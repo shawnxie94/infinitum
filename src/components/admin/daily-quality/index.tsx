@@ -10,10 +10,11 @@ import styles from "./quality.module.css";
 
 const views = { trend: "选稿趋势", day: "单日详情", crossDay: "跨日复核" };
 const reset = { id: null, runs: null, filter: null, q: null, page: null, sort: null, number: null };
-function versionName(id?: string | null) {
-  if (!id) return "无当前版本";
-  const kind = id.startsWith("run:") ? "运行" : id.startsWith("legacy:") ? "旧稿" : "修订";
-  return kind + " · " + id.slice(-8);
+function versionName(run?: QualityRuns["items"][number]) {
+  if (!run) return "指定版本";
+  if (run.revisionNo != null) return `修订 ${run.revisionNo}`;
+  if (run.id.startsWith("legacy:")) return "历史原稿";
+  return run.revisionId ? "历史修订" : label(run.outcome) + "运行";
 }
 export function DailyQuality() {
   const search = useSearchParams();
@@ -116,7 +117,10 @@ function Versions({ date, params, go }: Navigation & { date: string }) {
       {(data) => (
         <details>
           <summary>
-            修订与运行 · {data.total} 条　{versionName(id || data.current)}
+            修订与运行 · {data.total} 条　
+            {id || data.current
+              ? versionName(data.items.find((r) => r.id === (id || data.current)))
+              : "无当前版本"}
           </summary>
           {data.items.map((r) => (
             <button
@@ -126,8 +130,9 @@ function Versions({ date, params, go }: Navigation & { date: string }) {
               aria-pressed={r.id === (id || data.current)}
               onClick={() => go({ ...reset, runs: data.page, id: r.id })}
             >
-              {label(r.outcome)} · {versionName(r.id)}
+              {versionName(r)}
               {r.id === data.current ? "（当前）" : ""}
+              <small>{r.id}</small>
             </button>
           ))}
           {(data.total > 10 || data.page > 1) && (

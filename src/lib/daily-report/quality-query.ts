@@ -1,6 +1,6 @@
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
-import { parseTaskAiCallBreakdownJson } from "@/lib/tasks/ai-usage-contracts";
+import { parseTaskAiCallBreakdownArray, parseTaskAiCallBreakdownJson } from "@/lib/tasks/ai-usage-contracts";
 import { parseTaskStageTimingsJson, parseTaskTimelineJson } from "@/lib/tasks/json-contracts";
 import { getTodayDailyReportDate, normalizeDailyReportDate } from "./date";
 import { DAILY_REPORT_TIMEZONE } from "./types";
@@ -16,6 +16,7 @@ type TrendRow = {
   date: string; totals: string | null; template: string | null; model: string | null;
   pipeline: string | null; signature: string | null; reviewModel: string | null;
   duration: number | null; calls: number | null;
+  taskUsage: string | null; snapshotUsage: string | null; retries: string;
   lookback: number | null; threshold: number | null; capacity: number | null;
 };
 const DAY = 86400000;
@@ -31,6 +32,21 @@ function integer(value: string | null, fallback: number, max: number) {
   const n = Number(value ?? fallback);
   if (!Number.isSafeInteger(n) || n < 1 || n > max) throw new QualityQueryError("分页或范围参数无效");
   return n;
+}
+
+function count(value: unknown) {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+// Use one complete ledger per effective edition. A partial breakdown cannot establish its total.
+function tokenUsage(breakdown: TaskAiUsageSnapshot["breakdown"], calls: number | null) {
+  if (calls == null) return null;
+  const entries = breakdown.filter(e => e.actual > 0);
+  if (!entries.length || entries.some(e => count(e.totalTokens) == null)
+    || entries.reduce((n, e) => n + e.actual, 0) !== calls) return null;
+  const sources = new Set(entries.map(e => e.tokenUsageSource));
+  const source = sources.has(undefined) ? "unknown" : sources.size > 1 ? "mixed" : entries[0].tokenUsageSource!;
+  return { tokens: entries.reduce((n, e) => n + e.totalTokens!, 0), source };
 }
 
 async function trend(params: URLSearchParams) {
@@ -50,6 +66,11 @@ async function trend(params: URLSearchParams) {
       CAST(json_extract(q.metadata,'$.config.minRelevanceScore') AS REAL) AS threshold,
       CAST(json_extract(q.metadata,'$.config.maxTotal') AS REAL) AS capacity,
       CAST(t.finishedAt - t.startedAt AS REAL) AS duration,
+      t.aiCallBreakdownJson AS taskUsage,
+      json_extract(q.metadata,'$.usage') AS snapshotUsage,
+      json_array(json_extract(q.metadata,'$.reviewAttempts'),
+        json_extract(q.metadata,'$.write.writeRetryCount'),
+        json_extract(q.metadata,'$.write.repairCount')) AS retries,
       CAST(t.aiCallCountActual AS REAL) AS calls FROM daily_reports r LEFT JOIN daily_quality q
       ON q.id = coalesce('revision:' || r.currentRevisionId, 'legacy:' || r.id) AND q.reportId = r.id
     LEFT JOIN background_task_runs t ON t.id = q.taskRunId
@@ -62,7 +83,14 @@ async function trend(params: URLSearchParams) {
   const outcomes = await prisma.dailyQuality.groupBy({
     by: ["outcome"], where: { date: { gte: from, lte: to }, reportId: null }, _count: true,
   });
-  const points = series.map(({ totals, ...point }) => ({ ...point, totals: totals ? JSON.parse(totals) as Totals : null }));
+  const points = series.map(({ totals, taskUsage, snapshotUsage, retries, ...point }) => {
+    const snapshot = snapshotUsage ? JSON.parse(snapshotUsage) as TaskAiUsageSnapshot : null;
+    const [reviewAttempts, writeRetries, repairs] = JSON.parse(retries).map(count) as (number | null)[];
+    const usage = tokenUsage(parseTaskAiCallBreakdownJson(taskUsage, { mode: "lenient" }), point.calls)
+      ?? (snapshot && tokenUsage(parseTaskAiCallBreakdownArray(snapshot.breakdown, { mode: "lenient" }), count(snapshot.actual)));
+    return { ...point, totals: totals ? JSON.parse(totals) as Totals : null,
+      reviewAttempts, writeRetries, repairs, usage };
+  });
   const sums: Record<string, number> = {};
   const knownDays: Record<string, number> = {};
   function add(key: string, value?: number | null) {
@@ -70,13 +98,24 @@ async function trend(params: URLSearchParams) {
     sums[key] = (sums[key] ?? 0) + value;
     knownDays[key] = (knownDays[key] ?? 0) + 1;
   }
-  for (const { totals: t } of points) {
+  for (const { totals: t, reviewAttempts, writeRetries, repairs, usage } of points) {
     if (!t) continue;
     for (const key of ["pool", "beforeSampling", "sampled", "assessed", "passed", "nominated", "topics", "sources", "cited", "linked", "missingSource"] as const) add(key, t[key]);
     for (const key of ["top", "hot", "low"] as const) {
       add(key + "Numerator", t[key]?.[0]);
       add(key + "Denominator", t[key]?.[1]);
     }
+    // Old snapshots may only record the exclusions. Never divide those by a partial assessment log.
+    const duplicates = t.counts.assess_duplicate;
+    if (duplicates != null && t.assessed != null && t.assessed === t.sampled && duplicates <= t.assessed) {
+      add("duplicateNumerator", duplicates);
+      add("duplicateDenominator", t.assessed);
+    }
+    add("reviewAttempts", reviewAttempts);
+    add("reviewRetries", reviewAttempts == null ? null : Math.max(0, reviewAttempts - 1));
+    add("writeRetries", writeRetries);
+    add("repairs", repairs);
+    if (usage) add("tokens_" + usage.source, usage.tokens);
     for (const [key, count] of Object.entries(t.counts)) add("stage_" + key, count);
     if (t.review) add("review_" + t.review, 1);
     if (t.partial != null) add("partial", Number(t.partial));
@@ -101,8 +140,11 @@ export async function queryDailyQuality(params: URLSearchParams) {
   if (view === "runs") {
     const where = { date };
     const [items, total] = await prisma.$transaction([
-      prisma.dailyQuality.findMany({ where, take, skip, orderBy: { id: "desc" },
-        select: { id: true, taskRunId: true, revisionId: true, outcome: true } }),
+      prisma.$queryRaw<Array<{ id: string; taskRunId: string | null; revisionId: string | null;
+        outcome: string; revisionNo: number | null }>>`
+        SELECT q.id, q.taskRunId, q.revisionId, q.outcome, CAST(v.revisionNo AS REAL) AS revisionNo
+        FROM daily_quality q LEFT JOIN daily_report_revisions v ON v.id=q.revisionId AND v.dailyReportId=q.reportId
+        WHERE q.date=${date} ORDER BY q.id DESC LIMIT ${take} OFFSET ${skip}`,
       prisma.dailyQuality.count({ where }),
     ]);
     return { current, report, items, total, page, pageSize: take };
