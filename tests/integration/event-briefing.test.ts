@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { prisma } from "@/lib/db";
 import { invalidateEventBriefingCache } from "@/lib/events/cache";
@@ -59,6 +59,71 @@ describe("event briefing service", () => {
     invalidateEventBriefingCache();
     const afterCaptureTimeChange = await getEventBriefing({ date: "2026-06-30" });
     expect(afterCaptureTimeChange.entries.find((entry) => entry.id === "rep-tie-cluster")?.title).toBe("Stable representative");
+  });
+
+  it("breaks quality ties only for usable first-party reports about their own subject in two item batches", async () => {
+    const subject = "Orbit Labs";
+    const cases = [
+      { id: "announcement", wins: true },
+      { id: "body", summary: null, body: "发布说明".repeat(300), wins: true },
+      { id: "comment", subject: "Nova", cluster: "Nova" },
+      { id: "missing", subject: null },
+      { id: "conflict", cluster: "Nova" },
+      { id: "disagreement", peer: "Nova", cluster: null },
+      { id: "short", subject: "Orbit", cluster: "Orbit" },
+      { id: "mention", subject: "Orbit Labs 与 Nova", cluster: null },
+      { id: "self-declared", primary: false },
+      { id: "placeholder", summary: "<p>摘要：暂无摘要</p>" },
+      { id: "empty", summary: null },
+      { id: "body-placeholder", summary: null, body: "摘要：暂无摘要" },
+      { id: "lower", quality: 79 },
+    ];
+    const publishedAt = new Date("2026-07-03T08:00:00Z");
+    await prisma.source.createMany({ data: ["media-a", "media-b", "publisher", "unverified"].map((id) => ({
+      id, name: id === "publisher" ? " ORBIT  labs " : id === "unverified" ? subject : id,
+      isPrimary: id === "publisher", rssUrl: `https://${id}.example/feed`, siteUrl: `https://${id}.example`,
+    })) });
+    await prisma.contentCluster.createMany({ data: cases.map((row) => ({
+      id: row.id, title: row.id, summary: row.id, score: 80, itemCount: 3, fingerprint: row.id,
+      latestPublishedAt: publishedAt, eventSubject: row.cluster === undefined ? subject : row.cluster,
+    })) });
+    await prisma.item.createMany({ data: cases.flatMap((row) => {
+      const eventSubject = row.subject === undefined ? subject : row.subject;
+      return ["media-b", "media-a", row.primary === false ? "unverified" : "publisher"].map((sourceId, index) => {
+        const own = index === 2;
+        const id = `${row.id}-${sourceId}`;
+        const url = `https://${sourceId}.example/${id}`;
+        return {
+          id, sourceId, clusterId: row.id, originalTitle: own ? "Orbit Labs 官方公告" : id,
+          originalUrl: url, canonicalUrl: url, urlHash: id,
+          eventSubject: own ? eventSubject : row.peer ?? eventSubject,
+          summaryText: own && row.summary !== undefined ? row.summary : "Orbit Labs 发布产品更新",
+          fullText: own ? row.body : null, qualityScore: own ? row.quality ?? 80 : 80,
+          publishedAt: own ? new Date("2026-07-03T07:00:00Z") : publishedAt,
+          status: "processed" as const, moderationStatus: "allowed" as const,
+        };
+      });
+    }) });
+
+    const options = { date: "2026-07-03", pageSize: 30 };
+    const reads = vi.spyOn(prisma.item, "findMany");
+    try {
+      const { entries } = await getEventBriefing(options);
+      expect(reads).toHaveBeenCalledTimes(2);
+      for (const row of cases) {
+        expect(entries.find((entry) => entry.id === row.id)?.title, row.id)
+          .toBe(row.wins ? "Orbit Labs 官方公告" : `${row.id}-media-a`);
+      }
+
+      await prisma.source.update({ where: { id: "publisher" }, data: { name: "Orbit Labs 官方" } });
+      invalidateEventBriefingCache();
+      const unmatched = await getEventBriefing(options);
+      expect(unmatched.entries.every((entry) => entry.title === `${entry.id}-media-a`)).toBe(true);
+      expect(unmatched.entries.map(({ id, rankScore }) => [id, rankScore]))
+        .toEqual(entries.map(({ id, rankScore }) => [id, rankScore]));
+    } finally {
+      reads.mockRestore();
+    }
   });
 
   it("ranks public daily clusters and singles on the universal score regardless of stale preference config", async () => {

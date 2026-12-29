@@ -1,4 +1,6 @@
+import { MAX_ITEM_SUMMARY_CHARS } from "@/lib/ai/summary-quality";
 import { prisma } from "@/lib/db";
+import { normalizeEntityName } from "@/lib/entities/normalization";
 import type {
   EventBriefingCandidate,
   EventBriefingDateRange,
@@ -7,7 +9,7 @@ import type {
   EventCandidateItem,
   EventCandidateSource,
 } from "@/lib/events/types";
-import { getDisplaySummary, getDisplayTitle } from "@/lib/feed/presentation";
+import { getDisplaySummary, getDisplayTitle, stripHtmlTags } from "@/lib/feed/presentation";
 
 const DISPLAYABLE_MODERATION_STATUSES = ["allowed", "restored"] as const;
 
@@ -330,14 +332,44 @@ async function listClusterPublicMembers(clusterIds: string[], range: EventBriefi
   });
 }
 
+const emptySummary = getDisplaySummary(null, null, null);
+
+function hasRepresentativeContent(item: PublicItemRow) {
+  if (!stripHtmlTags(getDisplayTitle(item.originalTitle, item.translatedTitle))) return false;
+  if ([item.summaryText, item.rssExcerpt].some((value) => getDisplaySummary(value, null, null) !== emptySummary)) {
+    return true;
+  }
+  // 正文可能超过展示摘要的长度上限。
+  return [item.fullText, item.rssContent].some((value) => {
+    const text = stripHtmlTags(value);
+    return text.length > MAX_ITEM_SUMMARY_CHARS || getDisplaySummary(text, null, null) !== emptySummary;
+  });
+}
+
 function pickRepresentative(items: PublicItemRow[]) {
-  return [...items].sort((left, right) => {
+  const ranked = [...items].sort((left, right) => {
     if (right.qualityScore !== left.qualityScore) {
       return right.qualityScore - left.qualityScore;
     }
     return effectiveTime(right).getTime() - effectiveTime(left).getTime()
       || left.id.localeCompare(right.id);
-  })[0]!;
+  });
+  const first = ranked[0]!;
+  if (ranked[1]?.qualityScore !== first.qualityScore) return first;
+
+  // 聚类主体和其他当日稿件只能排除冲突，不能替候选稿补全缺失的主体。
+  const subjects = new Set([first.cluster?.eventSubject, ...items.map((item) => item.eventSubject)]
+    .filter((value) => value?.trim())
+    .map((value) => normalizeEntityName(value ?? "")?.normalized));
+  if (subjects.size !== 1 || subjects.has(undefined)) return first;
+
+  return ranked.find((item) =>
+    item.qualityScore === first.qualityScore
+    && item.source.isPrimary
+    && subjects.has(normalizeEntityName(item.eventSubject ?? "")?.normalized)
+    && subjects.has(normalizeEntityName(item.source.name)?.normalized)
+    && hasRepresentativeContent(item)
+  ) ?? first;
 }
 
 function effectiveTime(item: PublicItemRow) {
