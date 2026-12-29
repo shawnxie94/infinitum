@@ -102,8 +102,20 @@ export function createTaskAiUsageTracker(
           return aiProvider.filterItem!(input);
         }),
         async understandItem(inputText, metadata) {
-          ledger.recordCall("item_understanding", options?.understandItemEstimated ?? true);
-          return aiProvider.understandItem(inputText, metadata);
+          // Legacy/custom providers count a logical call by default. An audited
+          // provider takes over accounting until its first real dispatch.
+          let billable = true;
+          try {
+            return await aiProvider.understandItem(inputText, {
+              ...metadata,
+              onBillableCall(value) {
+                billable = value;
+                metadata.onBillableCall?.(value);
+              },
+            });
+          } finally {
+            if (billable) ledger.recordCall("item_understanding", options?.understandItemEstimated ?? true);
+          }
         },
         async summarizeCluster(inputText, metadata) {
           ledger.recordCall("cluster_summary", options?.summarizeClusterEstimated ?? true);

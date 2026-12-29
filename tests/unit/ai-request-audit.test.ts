@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 
 import {
   classifyTransportOutcome,
   createCompatClientTransport,
+  createAiSdkTransport,
   isTerminalTransportError,
   UnknownTransportOutcomeError,
   TransportAdmissionError,
@@ -60,6 +62,36 @@ function jsonResponse(content: string) {
 }
 
 describe("AI 请求审计（单元）", () => {
+  it("完整消息、采样、修复轮次和传输协议独立，结构化约束不启用回放", async () => {
+    const seen: Array<string | undefined> = [];
+    const auditHooks: TransportAuditHooks = {
+      async beforeDispatch(context) {
+        seen.push(context.receipt?.fingerprint);
+        throw new Error("fixture stop before wire");
+      },
+      async settle() { throw new Error("unexpected settlement"); },
+    };
+    const compat = createCompatClientTransport({}, { auditHooks });
+    const sdk = createAiSdkTransport({ auditHooks });
+    const config = { model: "model", apiKey: "fixture-only", baseURL: "https://fixture.invalid" };
+    const base = {
+      usageKey: "item_understanding", messages: [{ role: "user" as const, content: "text" }],
+      receipt: { slot: "slot", round: 0, contract: "v1", validate: () => true },
+    };
+    for (const patch of [
+      {}, { topP: 0.8 }, { maxTokens: 42 }, { temperature: 0 },
+      { messages: [{ role: "assistant" as const, content: "text" }] },
+      { receipt: { ...base.receipt, round: 1 } },
+    ]) await expect(compat({ ...base, ...patch }, config)).rejects.toThrow("fixture stop");
+    await expect(sdk(base, config)).rejects.toThrow("fixture stop");
+    expect(new Set(seen).size).toBe(7);
+    expect(seen.every(hash => hash?.length === 64)).toBe(true);
+    await expect(compat({ ...base, usageKey: "item_filter" }, config)).rejects.toThrow("fixture stop");
+    expect(seen.at(-1)).toBeUndefined();
+    await expect(compat({ ...base, schema: z.object({}) }, config)).rejects.toThrow("fixture stop");
+    expect(seen.at(-1)).toBeUndefined();
+  });
+
   it("sanitizeAuditText 先脱敏后限界，完整替换不留凭据前缀，支持已知密钥字面量", () => {
     const { text } = sanitizeAuditText(
       '配置 {"apiKey":"sk-abcdef1234567890","nested":{"authorization":"Bearer zzzyyywwwxxx"}}',

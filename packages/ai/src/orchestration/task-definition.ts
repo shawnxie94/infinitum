@@ -133,7 +133,10 @@ export function createDomainTaskRunWorkflow(input: {
               }),
               markPartial: async (message) => input.sink.markPartial?.(inputData.taskRunId, message),
             };
-            stagePayload = await stage.execute(stagePayload, domainContext);
+            const execute = () => stage.execute(stagePayload, domainContext);
+            stagePayload = await (input.sink.runWithExecutionContext
+              ? input.sink.runWithExecutionContext(context!.checkpoint, taskRun, execute)
+              : execute());
             await input.sink.projectCheckpoint?.(inputData.taskRunId, {
               __mastra: {
                 stage: stage.id,

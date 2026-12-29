@@ -6,11 +6,10 @@ import {
   createDomainTask,
   createDomainTaskRunWorkflow,
 } from "../../../packages/ai/src/orchestration/task-definition";
-import type {
-  TaskRunSnapshot,
-  TaskStepLifecycleEvent,
-  WorkflowTaskSink,
-} from "../../../packages/ai/src/orchestration/types";
+import { workflowTaskSink } from "../../../src/lib/ai-orchestration/runtime";
+import { generateItemReanalysisUnderstanding } from "../../../src/lib/items/service";
+import { createAiProvider } from "../../../src/lib/ai/provider-next";
+import { createTaskAiUsageTracker } from "../../../src/lib/tasks/ai-usage";
 import { recoverWorkerStartupTasks } from "../../../src/lib/tasks/worker";
 
 function requiredEnvironment(name: string): string {
@@ -32,68 +31,19 @@ function incrementMarker(attempt: number) {
   return marker;
 }
 
-const sink: WorkflowTaskSink = {
-  async getTaskRun(id) {
-    const row = await prisma.backgroundTaskRun.findUnique({ where: { id } });
-    return (row as unknown as TaskRunSnapshot) ?? null;
-  },
-  async isCancellationRequested(id) {
-    const row = await prisma.backgroundTaskRun.findUnique({ where: { id }, select: { cancelRequestedAt: true } });
-    return row?.cancelRequestedAt != null;
-  },
-  async markStarted(id) {
-    await prisma.backgroundTaskRun.updateMany({
-      where: { id, status: "queued" },
-      data: { status: "running", startedAt: new Date() },
-    });
-  },
-  async markSucceeded(id) {
-    await prisma.backgroundTaskRun.updateMany({
-      where: { id, status: { in: ["queued", "running"] } },
-      data: { status: "succeeded", finishedAt: new Date() },
-    });
-  },
-  async markCancelled(id, message) {
-    await prisma.backgroundTaskRun.updateMany({
-      where: { id, status: { in: ["queued", "running"] } },
-      data: { status: "cancelled", errorSummary: message ?? "cancelled", finishedAt: new Date() },
-    });
-  },
-  async markFailed(id, message) {
-    await prisma.backgroundTaskRun.updateMany({
-      where: { id, status: { in: ["queued", "running"] } },
-      data: { status: "failed", errorSummary: message, finishedAt: new Date() },
-    });
-  },
-  async projectStep(event: TaskStepLifecycleEvent) {
-    const row = await prisma.backgroundTaskRun.findUnique({ where: { id: event.taskRunId }, select: { pipelineCheckpointJson: true } });
-    let checkpoint: Record<string, unknown> = {};
-    try {
-      checkpoint = row?.pipelineCheckpointJson ? JSON.parse(row.pipelineCheckpointJson) as Record<string, unknown> : {};
-    } catch {
-      checkpoint = {};
-    }
-    const mastra = checkpoint.__mastra && typeof checkpoint.__mastra === "object"
-      ? checkpoint.__mastra as Record<string, unknown>
-      : {};
-    await prisma.backgroundTaskRun.update({
-      where: { id: event.taskRunId },
-      data: {
-        pipelineCheckpointJson: JSON.stringify({
-          ...checkpoint,
-          __mastra: { ...mastra, step: event.checkpoint, lifecycle: event },
-        }),
-      },
-    });
-  },
-};
-
 async function main() {
   if (mode === "start") {
+    const url = "https://fixture.invalid/article";
+    await prisma.item.create({ data: {
+      id: taskRunId, originalUrl: url, canonicalUrl: url, urlHash: taskRunId,
+      originalTitle: "测试条目", fullText: "测试正文。", publishedAt: new Date(),
+      source: { create: { name: "fixture", siteUrl: url, rssUrl: url } },
+    } });
     await prisma.backgroundTaskRun.create({
       data: {
         id: taskRunId,
-        kind: "item_cleanup",
+        entityId: taskRunId,
+        kind: "item_reanalyze",
         triggerType: "manual",
         status: "queued",
         label: "Mastra crash recovery fixture",
@@ -102,28 +52,50 @@ async function main() {
   }
 
   const definition = createDomainTask({
-    kind: "item_cleanup",
+    kind: "item_reanalyze",
     stages: [{
-      id: "crash_boundary",
+      id: "ai_call",
       replayPolicy: "at_least_once",
       execute: async (_input, context) => {
+        const tracker = createTaskAiUsageTracker(1);
+        const provider = tracker.wrapProvider(createAiProvider({
+          apiKey: "fixture-only", model: "fixture", baseURL: "https://fixture.invalid",
+        }, undefined, { chat: { completions: { create: async () => {
+          fs.appendFileSync(markerPath + ".sends", "send\n");
+          return {
+            choices: [{ finish_reason: "stop", message: { content: JSON.stringify({
+              summary: "恢复后的正确摘要", qualityScore: 83, qualityRationale: "事实明确",
+              aggregation: { isAggregation: false, events: [] },
+            }) } }],
+            usage: { prompt_tokens: 11, completion_tokens: 7, total_tokens: 18 },
+          };
+        } } } }, {
+          onUsage: (usage, key) => tracker.addUsageByKey(key, usage),
+          onAttempt: event => tracker.recordAttempt(event),
+        }), { understandItemEstimated: false });
+        const result = await generateItemReanalysisUnderstanding(taskRunId, { aiProvider: provider });
+        if (result.summary !== "恢复后的正确摘要" || result.qualityScore !== 83) throw new Error("Invalid replay");
+        const usage = tracker.snapshot();
+        if (mode === "recover" && (usage.actual || Object.keys(usage.attempts ?? {}).length)) throw new Error("Replay charged");
+        if (mode !== "start" || !process.env.CRASH_BEFORE_USAGE) await context.projectAiUsage?.(usage);
         incrementMarker(context.attempt);
-        if (mode === "start") await new Promise<void>(() => {});
+        if (mode === "interrupt") fs.writeFileSync(markerPath + ".interrupt", "ready");
+        if (mode !== "recover") await new Promise<void>(() => {});
         return { resumed: mode === "recover" };
       },
     }],
   });
-  const workflow = createDomainTaskRunWorkflow({ definition, sink });
-  const runtime = createAiRuntime({ workflows: { item_cleanup: workflow } });
+  const workflow = createDomainTaskRunWorkflow({ definition, sink: workflowTaskSink });
+  const runtime = createAiRuntime({ workflows: { item_reanalyze: workflow } });
   try {
     if (mode === "start") {
-      const run = await runtime.mastra.getWorkflow("item_cleanup").createRun();
+      const run = await runtime.mastra.getWorkflow("item_reanalyze").createRun();
       void run.start({ inputData: { taskRunId } }).catch(() => undefined);
       const heartbeat = setInterval(() => process.stdout.write("waiting-for-crash\n"), 1_000);
       heartbeat.unref();
       await new Promise<void>(() => {});
     }
-    if (mode === "recover") {
+    if (mode === "recover" || mode === "interrupt") {
       await recoverWorkerStartupTasks(new Date(), () => restartActiveWorkflowRuns(runtime));
       const row = await prisma.backgroundTaskRun.findUniqueOrThrow({ where: { id: taskRunId } });
       if (row.status !== "succeeded") throw new Error(`Expected succeeded task, got ${row.status}.`);

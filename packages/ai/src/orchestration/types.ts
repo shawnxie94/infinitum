@@ -73,5 +73,6 @@ export type WorkflowTaskSink = {
   /** Domain stage 产生的 checkpoint/progress/遥测只通过 glue port 投影回任务行。 */
   projectCheckpoint?(taskRunId: string, checkpoint: unknown): Promise<void>;
   projectProgress?(taskRunId: string, label: string): Promise<void>;
+  runWithExecutionContext?<T>(step: TaskStepCheckpoint, row: TaskRunSnapshot, execute: () => Promise<T>): Promise<T>;
   projectAiUsage?(taskRunId: string, usage: unknown, identity?: TaskStepIdentity & { attempt: number; retryCount: number }): Promise<void>;
 };

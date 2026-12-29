@@ -51,6 +51,30 @@ afterEach(() => {
 });
 
 describe("sqlite setup", () => {
+  it("adds nullable recovery columns before creating the receipt index on legacy databases", () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "infinitum-receipt-"));
+    tempDirs.push(dir);
+    const db = path.join(dir, "legacy.db");
+    const setup = () => execFileSync("node", ["scripts/setup-sqlite.mjs", db]);
+    setup();
+    const index = "ai_request_receipts_taskRunId_stepId_logicalCallSlot_status_idx";
+    const columns = ["logicalCallSlot", "reuseFingerprint", "stepAttempt", "eligibleAttempt",
+      "claimedAttempt", "responseDigest", "parseSucceeded"];
+    runSqlite(db, `
+      DROP INDEX "${index}";
+      ${columns.map(key => `ALTER TABLE ai_request_receipts DROP COLUMN "${key}";`).join("\n")}
+      INSERT INTO ai_request_receipts
+        (id,requestId,operation,attemptType,model,configFingerprint,promptFingerprint,status,responseRaw,updatedAt)
+        VALUES ('old','old','item_understanding','initial','m','c','p','succeeded','{}',CURRENT_TIMESTAMP);
+    `);
+    for (let i = 0; i < 2; i++) {
+      setup();
+      expect(runSqlite(db, `SELECT count(*) FROM ai_request_receipts WHERE responseRaw='{}'
+        AND ${columns.map(key => `${key} IS NULL`).join(" AND ")}`)).toBe("1");
+      expect(runSqlite(db, `SELECT count(*) FROM sqlite_master WHERE name='${index}'`)).toBe("1");
+    }
+  }, 30_000);
+
   it("initializes the current schema and runtime objects from the Prisma snapshot", () => {
     const tempDir = mkdtempSync(path.join(os.tmpdir(), "infinitum-sqlite-snapshot-"));
     const dbPath = path.join(tempDir, "fresh.db");

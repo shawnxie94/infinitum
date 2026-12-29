@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it } from "vitest";
 const temporaryDirectories: string[] = [];
 const helperPath = path.join(process.cwd(), "tests/integration/fixtures/mastra-crash-recovery-process.ts");
 
-function launchRecoveryProcess(databasePath: string, taskRunId: string, markerPath: string, mode: "start" | "recover") {
+function launchRecoveryProcess(databasePath: string, taskRunId: string, markerPath: string, mode: "start" | "recover" | "interrupt", beforeUsage = false) {
   return spawn(process.execPath, ["--import", "tsx", helperPath], {
     cwd: process.cwd(),
     env: {
@@ -20,6 +20,8 @@ function launchRecoveryProcess(databasePath: string, taskRunId: string, markerPa
       CRASH_TEST_TASK_ID: taskRunId,
       CRASH_TEST_MARKER: markerPath,
       CRASH_TEST_MODE: mode,
+      CRASH_BEFORE_USAGE: beforeUsage ? "1" : "",
+      AI_DAILY_CHAT_REQUEST_LIMIT: mode === "start" ? "1" : "0",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -40,7 +42,7 @@ describe("Mastra LibSQL crash recovery", () => {
     for (const directory of temporaryDirectories.splice(0)) fs.rmSync(directory, { recursive: true, force: true });
   });
 
-  it("restarts an interrupted active step without pre-failing its task row", async () => {
+  it.each([false, true])("restarts an interrupted step, crash before usage projection = %s", async beforeUsage => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "infinitum-mastra-crash-"));
     temporaryDirectories.push(directory);
     const databasePath = path.join(directory, "runtime.db");
@@ -54,12 +56,20 @@ describe("Mastra LibSQL crash recovery", () => {
     });
     expect(setup.status, setup.stderr).toBe(0);
 
-    const crashedWorker = launchRecoveryProcess(databasePath, taskRunId, markerPath, "start");
+    const crashedWorker = launchRecoveryProcess(databasePath, taskRunId, markerPath, "start", beforeUsage);
     await waitForFile(markerPath, crashedWorker);
     expect(JSON.parse(fs.readFileSync(markerPath, "utf8"))).toEqual({ calls: 1, attempts: [1] });
     crashedWorker.kill("SIGKILL");
     await once(crashedWorker, "exit");
 
+    const attempts = [1, 2];
+    if (beforeUsage) {
+      const interrupted = launchRecoveryProcess(databasePath, taskRunId, markerPath, "interrupt");
+      await waitForFile(markerPath + ".interrupt", interrupted);
+      interrupted.kill("SIGKILL");
+      await once(interrupted, "exit");
+      attempts.push(3);
+    }
     const recoveryWorker = launchRecoveryProcess(databasePath, taskRunId, markerPath, "recover");
     let recoveryStdout = "";
     let recoveryStderr = "";
@@ -77,14 +87,21 @@ describe("Mastra LibSQL crash recovery", () => {
     });
     expect(exitCode, recoveryStderr).toBe(0);
     expect(recoveryStdout).toContain("recovery-complete");
-    expect(JSON.parse(fs.readFileSync(markerPath, "utf8"))).toEqual({ calls: 2, attempts: [1, 2] });
+    expect(JSON.parse(fs.readFileSync(markerPath, "utf8"))).toEqual({ calls: attempts.length, attempts });
 
     const prisma = new PrismaClient({ datasources: { db: { url: `file:${databasePath}` } } });
     try {
       const taskRun = await prisma.backgroundTaskRun.findUniqueOrThrow({ where: { id: taskRunId } });
       const checkpoint = JSON.parse(taskRun.pipelineCheckpointJson ?? "{}");
       expect(taskRun.status).toBe("succeeded");
-      expect(checkpoint.__mastra.step.attempt).toBe(2);
+      expect(fs.readFileSync(markerPath + ".sends", "utf8")).toBe("send\n");
+      expect(await prisma.aiRequestReceipt.findMany()).toMatchObject([{
+        status: "succeeded", stepAttempt: 1, claimedAttempt: attempts.length, parseSucceeded: true, totalTokens: 18,
+      }]);
+      expect(await prisma.aiRequestBudgetDay.findMany()).toMatchObject([{ admitted: 1 }]);
+      expect(taskRun.aiCallCountActual).toBe(1);
+      expect(taskRun.aiCallCountEstimated).toBe(1);
+      expect(checkpoint.__mastra.step.attempt).toBe(attempts.length);
       expect(checkpoint.__mastra.step.status).toBe("succeeded");
     } finally {
       await prisma.$disconnect();

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   CLUSTER_MERGE_PAIR_ID_OUTPUT_RULE,
 } from "@/config/prompts";
@@ -162,6 +163,8 @@ export function createAiProvider(
   // 插桩（taskRunId 为空，不做同任务阻断）。
   const knownSecrets = [
     config.apiKey,
+    ...Object.values(config.customHeaders ?? {}),
+    ...Object.values(promptOverrides ?? {}).flatMap(override => Object.values(override?.modelApi?.customHeaders ?? {})),
     ...Object.values(promptOverrides ?? {}).map((override) => override?.modelApi?.apiKey),
   ];
   const requestAudit: RequestAudit | null = options?.requestAudit !== undefined
@@ -293,6 +296,9 @@ export function createAiProvider(
           const diagnostics = (result as {
             diagnostics?: { summaryValid?: boolean; analysisValid?: boolean; aggregationValid?: boolean };
           } | null)?.diagnostics;
+          if (meta.requestId && getRequestAuditContext()?.stepAttempt && diagnostics?.summaryValid && diagnostics.analysisValid && diagnostics.aggregationValid) {
+            await requestAudit?.recordParsed?.(meta.requestId);
+          }
           if (diagnostics?.summaryValid === false) {
             await requestAudit?.recordParseDiagnostic({
               requestId: meta.requestId,
@@ -379,19 +385,36 @@ export function createAiProvider(
         maxEvents: aggregationSplitMaxEvents,
         inputText,
       });
-      const result = await operations.completeJson(
-        buildJsonRequest(itemUnderstandingConfig, "item_understanding", userContent),
-        auditedParse("item_understanding", (output) => parseItemUnderstandingOutput(
-          output,
-          inputText,
-          fallback,
-          metadata.translateTitle,
-          aggregationSplitMaxEvents,
-          itemUnderstandingQualityRubric,
-          metadata.publishedAt,
-          eventTypeResolver,
-        )),
+      const parse = (output: string) => parseItemUnderstandingOutput(
+        output, inputText, fallback, metadata.translateTitle, aggregationSplitMaxEvents,
+        itemUnderstandingQualityRubric, metadata.publishedAt, eventTypeResolver,
       );
+      const request = buildJsonRequest(itemUnderstandingConfig, "item_understanding", userContent);
+      const context = getRequestAuditContext();
+      const singleItem = context?.workflowId && [
+        "item_reanalyze", "item_regenerate_summary", "item_regenerate_translation",
+      ].includes(context.workflowId) && context.stepId === `${context.workflowId}-ai_call`;
+      const target = context?.stepId === "ingestion-item_processing" && metadata.urlHash ? ["ingestion", metadata.urlHash]
+        : singleItem && context?.entityId ? ["item", context.entityId] : null;
+      if (target && context?.stepAttempt && !options?.step && requestAudit?.recordParsed) {
+        metadata.onBillableCall?.(false);
+        request.receipt = {
+          slot: createHash("sha256").update(JSON.stringify(["item_understanding", ...target])).digest("hex"),
+          contract: getAiTaskContract("item_understanding").contractHash,
+          onDispatch: () => metadata.onBillableCall?.(true),
+          validate(raw) {
+            try {
+              const normalized = normalizeModelResponseText(raw);
+              JSON.parse(normalized);
+              const diagnostics = parse(normalized).diagnostics;
+              return diagnostics.summaryValid && diagnostics.analysisValid && diagnostics.aggregationValid;
+            } catch {
+              return false;
+            }
+          },
+        };
+      }
+      const result = await operations.completeJson(request, auditedParse("item_understanding", parse));
 
       if (result == null) {
         return fallback;

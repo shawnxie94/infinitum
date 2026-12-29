@@ -17,6 +17,17 @@ function hooks() {
 }
 
 describe("AI SDK failed request audit", () => {
+  it("settlement failure is terminal even when its message resembles a transient model error", async () => {
+    const { auditHooks } = hooks();
+    auditHooks.settle.mockRejectedValueOnce(new Error("503 service unavailable"));
+    const create = vi.fn(async () => ({ choices: [{ finish_reason: "stop", message: { content: "{}" } }] }));
+    const transport = createCompatClientTransport({ chat: { completions: { create } } }, { auditHooks });
+    await expect(transport({ messages: [{ role: "user", content: "test" }] }, config))
+      .rejects.toMatchObject({ reason: "audit_storage" });
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(auditHooks.settle).toHaveBeenCalledTimes(1);
+  });
+
   it("captures APICallError response body on the production SDK path without retrying known non-retryable failures", async () => {
     const fetch = vi.fn(async () => new Response(JSON.stringify({ error: { message: "bad key sk-secret-abcdefghijklmnop" } }), {
       status: 400,

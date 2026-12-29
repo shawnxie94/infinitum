@@ -26,7 +26,15 @@ export type ModelApiConfig = {
 };
 
 /** 一次补全请求（业务语义层）。 */
+export type ReceiptSlot = {
+  slot: string;
+  contract: string;
+  validate: (raw: string) => boolean;
+  onDispatch?: () => void;
+};
+
 export type CompletionRequest = {
+  receipt?: ReceiptSlot & { round: number };
   messages: ChatMessage[];
   temperature?: number | null;
   maxTokens?: number | null;
@@ -48,6 +56,7 @@ export type CompletionRequest = {
 
 /** 一次真实传输调用（已过审计准入）的可观测上下文。 */
 export type TransportAttemptContext = {
+  receipt?: ReceiptSlot & { fingerprint: string };
   /** 每次真实传输调用唯一的请求 ID（回执主键）。 */
   requestId: string;
   /** 同一逻辑补全内的第几次真实调用（0 起，受控重试/回退时递增）。 */
@@ -78,7 +87,7 @@ export type TransportAttemptOutcome = {
 /** 审计钩子：每次真实传输调用前准入、结算时持久化原始响应回执。
  * 抛错即阻断派发/上报（预算拒绝、未决结果阻断、审计存储失败）。 */
 export type TransportAuditHooks = {
-  beforeDispatch(context: TransportAttemptContext): Promise<void>;
+  beforeDispatch(context: TransportAttemptContext): Promise<void | (CompletionResult & { replayed: true })>;
   settle(context: TransportAttemptContext, outcome: TransportAttemptOutcome): Promise<void>;
 };
 
@@ -97,6 +106,7 @@ export type UsageSnapshot = {
 };
 
 export type CompletionResult = {
+  replayed?: boolean;
   text: string;
   finishReason: string | null;
   reasoningLength: number;
@@ -135,6 +145,7 @@ export type ModelGatewayOptions = {
 type JsonParseRetryPromptBuilder = (userContent: string, error: Error) => string;
 
 export type JsonCompleteRequest = {
+  receipt?: ReceiptSlot;
   taskType: string;
   systemPrompt: string;
   userContent: string;

@@ -154,6 +154,9 @@ export type AiProvider = {
   understandItem(
     inputText: string,
     metadata: {
+      /** Stable ingestion identity, never included in the prompt. */
+      urlHash?: string;
+      onBillableCall?: (billable: boolean) => void;
       title: string;
       sourceName?: string;
       author?: string | null;

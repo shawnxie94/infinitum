@@ -16,6 +16,7 @@ import { generateObject, generateText } from "ai";
 
 import type {
   CompletionRequest,
+  CompletionResult,
   ModelApiConfig,
   ModelTransport,
   TransportAuditHooks,
@@ -346,27 +347,29 @@ function failedAuditDetails(error: unknown) {
  * 受控插桩派发：每次真实调用先准入后结算；瞬时已知失败可在额度内受控重试；
  * unknown 结局（未拿到响应）或准入拒绝直接抛终态错误，绝不自动重试。
  */
-async function dispatchWithAudit<T>(
+async function dispatchWithAudit(
   input: {
     hooks?: TransportAuditHooks;
     base: Omit<TransportAttemptContext, "requestId" | "attemptIndex">;
     maxRetries: number;
-    run: () => Promise<T>;
-    outcomeOf: (result: T) => AuditedDispatchOutcome;
+    run: () => Promise<CompletionResult>;
+    outcomeOf: (result: CompletionResult) => AuditedDispatchOutcome;
   },
-): Promise<T & { requestId: string }> {
+): Promise<CompletionResult> {
   const { hooks, base, maxRetries, run, outcomeOf } = input;
   let attemptIndex = 0;
   for (;;) {
     const context: TransportAttemptContext = { ...base, requestId: randomUUID(), attemptIndex };
     if (hooks) {
       try {
-        await hooks.beforeDispatch(context);
+        const replay = await hooks.beforeDispatch(context);
+        if (replay) return replay;
       } catch (error) {
         throw wrapAdmissionError(error);
       }
     }
     try {
+      context.receipt?.onDispatch?.();
       const result = await run();
       if (hooks) {
         const outcome = outcomeOf(result);
@@ -375,10 +378,11 @@ async function dispatchWithAudit<T>(
           rawText: outcome.rawText,
           finishReason: outcome.finishReason,
           usage: outcome.usage,
-        });
+        }).catch(error => { throw wrapAdmissionError(error); });
       }
-      return { ...result, requestId: context.requestId } as T & { requestId: string };
+      return { ...result, requestId: context.requestId };
     } catch (error) {
+      if (isTerminalTransportError(error)) throw error;
       const status = classifyTransportOutcome(error);
       if (hooks) {
         const details = failedAuditDetails(error);
@@ -400,6 +404,20 @@ async function dispatchWithAudit<T>(
       await new Promise((resolve) => setTimeout(resolve, retryDelayMs(attemptIndex)));
     }
   }
+}
+
+// Only the schema-free JSON item contract opts in. No headers, credentials,
+// messages or custom values escape this function as audit metadata.
+function receiptIdentity(request: CompletionRequest, config: ModelApiConfig, protocol: "sdk" | "compat") {
+  if (!request.receipt || request.schema || request.usageKey !== "item_understanding") return undefined;
+  const { slot, contract, round, validate, onDispatch } = request.receipt;
+  const fingerprint = createHash("sha256").update(JSON.stringify([
+    "item-json-v1", protocol, config.model, config.baseURL, config.apiKey, config.customHeaders,
+    canonicalizeCustomRequestParams(config.customRequestParams), resolveThinkingPolicy(config),
+    request.usageKey, contract, request.messages, request.temperature, request.maxTokens,
+    request.topP, request.requireCompleteJson, request.attemptType, round,
+  ])).digest("hex");
+  return { slot: `${slot}:${round}`, contract, fingerprint, validate, onDispatch };
 }
 
 const DEFAULT_MAX_RETRIES = 1;
@@ -442,6 +460,7 @@ export function createAiSdkTransport(options?: {
 
   const auditBase = (request: CompletionRequest, config: ModelApiConfig, attemptType: TransportAttemptContext["attemptType"]) => ({
     attemptType,
+    receipt: receiptIdentity(request, config, "sdk"),
     model: config.model,
     baseURL: config.baseURL ?? null,
     usageKey: request.usageKey,
@@ -629,6 +648,7 @@ export function createCompatClientTransport(
       hooks: auditHooks,
       base: {
         attemptType: request.attemptType ?? "initial",
+        receipt: receiptIdentity(request, config, "compat"),
         model: config.model,
         baseURL: config.baseURL ?? null,
         usageKey: request.usageKey,

@@ -560,6 +560,14 @@ model AiRequestReceipt {
   responseExpiresAt DateTime?
   /// 解析层非抛出诊断（invalid summary/analysis 等），不改变业务语义。
   parseDiagnosticJson String?
+  /// 仅解析成功的完整响应可在同一步骤的启动恢复中认领。旧回执保持 NULL。
+  logicalCallSlot     String?
+  reuseFingerprint    String?
+  stepAttempt         Int?
+  eligibleAttempt     Int?
+  claimedAttempt      Int?
+  responseDigest      String?
+  parseSucceeded      Boolean?
   taskRunId         String?
   /// 执行归属（进程 boot + taskRunId）；用于 SIGKILL 孤儿 in_flight 的立即封存与竞争恢复阻断。
   ownerId           String?
@@ -574,6 +582,7 @@ model AiRequestReceipt {
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @updatedAt
 
+  @@index([taskRunId, stepId, logicalCallSlot, status])
   @@index([taskRunId, operation, createdAt])
   @@index([taskRunId, status])
   @@index([status, createdAt])

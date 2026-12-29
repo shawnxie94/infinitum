@@ -57,6 +57,7 @@ function makeSqliteSchemaIdempotent(sql) {
     // its index after applyAdditiveSchemaUpgrades() so legacy volumes do not
     // fail before the column can be added.
     .replace(/^CREATE INDEX "daily_reports_currentRevisionId_idx".*;\n?/gm, "")
+    .replace(/^CREATE INDEX "ai_request_receipts_taskRunId_stepId_logicalCallSlot_status_idx".*;\n?/gm, "")
     .replace(/^CREATE TABLE /gm, "CREATE TABLE IF NOT EXISTS ")
     .replace(/^CREATE UNIQUE INDEX /gm, "CREATE UNIQUE INDEX IF NOT EXISTS ")
     .replace(/^CREATE INDEX /gm, "CREATE INDEX IF NOT EXISTS ");
@@ -735,6 +736,18 @@ function applyAdditiveSchemaUpgrades() {
   addColumnIfMissing("task_schedules", "dailyReportPlanningBatchSize", "INTEGER");
   addColumnIfMissing("task_schedules", "dailyReportRecentTopicLookbackDays", "INTEGER NOT NULL DEFAULT 7");
   addColumnIfMissing("background_task_runs", "pipelineCheckpointJson", "TEXT");
+  if (tableExists("ai_request_receipts")) {
+    addColumnIfMissing("ai_request_receipts", "logicalCallSlot", "TEXT");
+    addColumnIfMissing("ai_request_receipts", "reuseFingerprint", "TEXT");
+    addColumnIfMissing("ai_request_receipts", "stepAttempt", "INTEGER");
+    addColumnIfMissing("ai_request_receipts", "eligibleAttempt", "INTEGER");
+    addColumnIfMissing("ai_request_receipts", "claimedAttempt", "INTEGER");
+    addColumnIfMissing("ai_request_receipts", "responseDigest", "TEXT");
+    addColumnIfMissing("ai_request_receipts", "parseSucceeded", "BOOLEAN");
+    runSqlite([dbPath], {
+      input: 'CREATE INDEX IF NOT EXISTS "ai_request_receipts_taskRunId_stepId_logicalCallSlot_status_idx" ON "ai_request_receipts"("taskRunId", "stepId", "logicalCallSlot", "status");\n',
+    });
+  }
   addColumnIfMissing("prompt_configs", "templateMigrationAuditJson", "TEXT");
   addColumnIfMissing("daily_reports", "currentRevisionId", "TEXT");
   // Both daily_quality tables and their indexes are additive in the idempotent

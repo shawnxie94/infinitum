@@ -7,6 +7,7 @@ import type { TransportAttemptContext, TransportAttemptOutcome } from "@infinitu
 import { triggerTaskWorkflow } from "@/lib/ai-orchestration/runtime";
 import {
   createRequestAudit,
+  runWithRequestAuditContext,
   getDailyBudgetSnapshot,
   RequestBudgetExceededError,
   UnresolvedAttemptBlockError,
@@ -82,6 +83,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  boundaryState.failClient = undefined;
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
@@ -578,4 +580,162 @@ describe("AI 请求审计（真实任务执行边界）", () => {
     expect(freshReceipts.length).toBeGreaterThan(0);
     expect((await getDailyBudgetSnapshot()).admitted).toBeGreaterThan(admittedAfterFirst);
   }, 120_000);
+});
+
+describe("条目理解步骤回执", () => {
+  const ids: string[] = [];
+  afterEach(async () => {
+    await prisma.backgroundTaskRun.deleteMany({ where: { id: { in: ids.splice(0) } } });
+  });
+  const config = { apiKey: "fixture-secret", model: "fixture", baseURL: "https://fixture.invalid" };
+  const response = JSON.stringify({
+    summary: "完整的摘要", qualityScore: 86, qualityRationale: "事实明确",
+    aggregation: { isAggregation: false, events: [] },
+  });
+
+  async function fixture(raw = response) {
+    const id = randomUUID();
+    ids.push(id);
+    const scope = { taskRunId: id, workflowId: "ingestion", workflowRunId: randomUUID(), stepId: "ingestion-item_processing" };
+    const startedAt = new Date().toISOString();
+    const row = await prisma.backgroundTaskRun.create({
+      data: { id, kind: "ingestion", triggerType: "manual", status: "running", label: "receipt",
+        pipelineCheckpointJson: JSON.stringify({ __mastra: { step: {
+          ...scope, status: "running", attempt: 2, startedAt,
+        } } }) },
+    });
+    const send = vi.fn(async () => ({ choices: [{ finish_reason: "stop", message: { content: raw } }] }));
+    const call = (urlHash = "a", model = config, title = "标题") =>
+      createAiProvider(model, undefined, { chat: { completions: { create: send } } })
+        .understandItem("正文", { title, translateTitle: false, urlHash });
+    const initial = <T>(fn: () => Promise<T>) => runWithRequestAuditContext({ ...scope, stepAttempt: 1 }, fn);
+    const recover = <T>(fn: () => Promise<T>) => runWithRequestAuditContext({
+      ...scope, stepAttempt: 2, recoveryStartedAt: startedAt,
+    }, fn);
+    const promote = () => prisma.aiRequestReceipt.updateMany({
+      where: { ...scope, parseSucceeded: true }, data: { eligibleAttempt: 2 },
+    });
+    return { initial, recover, promote, send, call, scope, row };
+  }
+
+  it("只允许唯一认领，同一步内不同条目独立，预算暂停时仍可回放", async () => {
+    const f = await fixture();
+    await f.initial(async () => { await f.call(); await f.call("b"); });
+    await f.promote();
+    setDailyLimit("0");
+    const results = await Promise.allSettled([f.recover(() => f.call()), f.recover(() => f.call())]);
+    expect(results.filter(r => r.status === "fulfilled")).toHaveLength(1);
+    expect(results.find(r => r.status === "rejected")).toMatchObject({ reason: { reason: "unresolved_outcome" } });
+    await expect(f.recover(() => f.call("b"))).resolves.toMatchObject({ summary: "完整的摘要" });
+    await expect(f.recover(() => f.call("c"))).rejects.toMatchObject({ reason: "budget_exhausted" });
+    expect(f.send).toHaveBeenCalledTimes(2);
+    expect((await getDailyBudgetSnapshot()).admitted).toBe(2);
+  });
+
+  it.each([
+    ["模型", { model: "other" }], ["端点", { baseURL: "https://other.invalid" }],
+    ["凭据", { apiKey: "other-secret" }], ["请求头", { customHeaders: { Authorization: "other-header" } }],
+    ["参数", { customRequestParams: { seed: 9 } }], ["消息", {}],
+  ] as const)("改变%s按预算派发", async (field, patch) => {
+    const f = await fixture();
+    await f.initial(() => f.call());
+    await f.promote();
+    await f.recover(() => f.call("a", { ...config, ...patch }, field === "消息" ? "新标题" : "标题"));
+    expect(f.send).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(await prisma.aiRequestReceipt.findMany())).not.toMatch(/fixture-secret|other-secret|other-header/);
+  });
+
+  it.each([
+    ["过期", { responseExpiresAt: new Date(0) }], ["旧记录", { parseSucceeded: null }],
+    ["截断", { responseTruncated: true }], ["诊断", { parseDiagnosticJson: "{}" }],
+    ["篡改", { responseRaw: "{}" }], ["错误", { status: "failed" }],
+  ] as const)("%s回执不可复用", async (_, data) => {
+    const f = await fixture();
+    await f.initial(() => f.call());
+    await f.promote();
+    await prisma.aiRequestReceipt.updateMany({ data });
+    await f.recover(() => f.call());
+    expect(f.send).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([response.replace("事实明确", config.apiKey), response.replace("事实明确", "字".repeat(12000))])
+    ("脱敏或超限时不生成可用证明 %#", async raw => {
+      const f = await fixture(raw);
+      await f.initial(() => f.call());
+      expect(await prisma.aiRequestReceipt.findFirst()).toMatchObject({ responseDigest: null, parseSucceeded: null });
+      await f.promote();
+      await f.recover(() => f.call());
+      expect(f.send).toHaveBeenCalledTimes(2);
+    });
+
+  it("普通执行、跨任务隔离，unknown 优先阻断成功回执", async () => {
+    const f = await fixture();
+    await f.initial(() => f.call());
+    await f.promote();
+    await runWithRequestAuditContext({ ...f.scope, stepAttempt: 2 }, () => f.call());
+    const other = await fixture();
+    await other.recover(() => other.call());
+    expect(other.send).toHaveBeenCalledTimes(1);
+    const audit = createRequestAudit(f.scope);
+    const context = createContext();
+    await audit.beforeDispatch(context);
+    await audit.settle(context, { status: "unknown" });
+    await expect(f.recover(() => f.call())).rejects.toMatchObject({ reason: "unresolved_outcome" });
+    expect(f.send).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["cancel", "conflict", "storage", "unknown", "in_flight"] as const)(
+    "恢复异常 %s 不能降级派发", async problem => {
+      const f = await fixture();
+      await f.initial(() => f.call());
+      await f.promote();
+      if (problem === "cancel") {
+        await prisma.backgroundTaskRun.update({ where: { id: f.row.id }, data: { cancelRequestedAt: new Date() } });
+      } else if (problem === "storage") {
+        vi.spyOn(prisma, "$transaction").mockRejectedValueOnce(new Error("storage offline"));
+      } else if (problem === "conflict") {
+        const original = await prisma.aiRequestReceipt.findFirstOrThrow();
+        await prisma.aiRequestReceipt.create({ data: { ...original, id: randomUUID(), requestId: randomUUID() } });
+      } else {
+        const other = createRequestAudit({ ...f.scope, workflowRunId: "competing" });
+        const send = createContext();
+        await other.beforeDispatch(send);
+        if (problem === "unknown") await other.settle(send, { status: "unknown" });
+      }
+      await expect(f.recover(() => f.call())).rejects.toMatchObject({
+        reason: problem === "storage" ? "audit_storage" : "unresolved_outcome",
+      });
+      expect(f.send).toHaveBeenCalledTimes(1);
+      expect(await prisma.aiRequestReceipt.count({ where: { claimedAttempt: 2 } })).toBe(0);
+    },
+  );
+
+  it("过期清理同时撤销复用标记并保留原计量", async () => {
+    const f = await fixture();
+    await f.initial(() => f.call());
+    await f.promote();
+    vi.useFakeTimers({ now: Date.now() + 8 * 86400000 });
+    try {
+      await createRequestAudit().beforeDispatch(createContext());
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(await prisma.aiRequestReceipt.findFirst({ where: f.scope })).toMatchObject({
+      status: "succeeded", responseRaw: null, responseDigest: null, eligibleAttempt: null,
+      totalTokens: expect.any(Number),
+    });
+  });
+
+  it("首次解析失败后，只有相同修复轮可命中，真实重试仍计费", async () => {
+    const f = await fixture();
+    const invalid = { choices: [{ finish_reason: "stop", message: { content: "[]" } }] };
+    f.send.mockResolvedValueOnce(invalid);
+    await f.initial(() => f.call());
+    await f.promote();
+    f.send.mockResolvedValueOnce(invalid);
+    await expect(f.recover(() => f.call())).resolves.toMatchObject({ qualityScore: 86 });
+    expect(f.send).toHaveBeenCalledTimes(3);
+    expect((await getDailyBudgetSnapshot()).admitted).toBe(3);
+    expect(await prisma.aiRequestReceipt.findFirst({ where: { claimedAttempt: 2 } })).toMatchObject({ attemptType: "json_retry" });
+  });
 });

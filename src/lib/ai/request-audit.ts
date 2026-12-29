@@ -2,6 +2,7 @@ import { randomUUID, createHash } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import {
+  type CompletionResult,
   type TransportAttemptContext,
   type TransportAttemptOutcome,
   type TransportAuditHooks,
@@ -55,6 +56,9 @@ export class RequestAuditStorageError extends Error {
 }
 
 export type RequestAuditIdentity = {
+  stepAttempt?: number;
+  entityId?: string | null;
+  recoveryStartedAt?: string;
   taskRunId?: string | null;
   stepId?: string | null;
   workflowId?: string | null;
@@ -68,6 +72,7 @@ export type RequestParseDiagnosticKind =
   | "invalid_aggregation";
 
 export type RequestAudit = TransportAuditHooks & {
+  recordParsed?(requestId: string): Promise<void>;
   /** 关联最近一次真实调用的回执记录解析诊断；持久化失败按终态审计失败上抛。 */
   recordParseDiagnostic(input: {
     requestId?: string;
@@ -157,7 +162,7 @@ async function sweepExpiredRawPayloads(client: TransactionClient, now: Date) {
   lastRetentionSweepAt = now.getTime();
   await client.aiRequestReceipt.updateMany({
     where: { responseExpiresAt: { lt: now }, responseRaw: { not: null } },
-    data: { responseRaw: null, responseTruncated: false },
+    data: { responseRaw: null, responseTruncated: false, responseDigest: null, eligibleAttempt: null },
   });
 }
 
@@ -208,14 +213,83 @@ function getProcessBootId(): string {
 }
 
 /**
- * 执行归属：进程 boot + 每次（恢复）运行的工作流 runId（缺省回退 taskRunId）。
- * 崩溃恢复 / 竞争重启产生新的 runId → 与遗留 in_flight 的 ownerId 必然不同，
- * 守卫立即封存并阻断；同一次运行内并发的不留同请求共享 ownerId，不受影响。
+ * Mastra 恢复沿用原 runId。进程 boot 和恢复尝试区分执行方，
+ * 同一尝试内并行处理的不同条目共享 ownerId。
  */
 function resolveExecutionOwnerId(identity: RequestAuditIdentity | null): string | null {
   if (!identity?.taskRunId) return null;
   const executionKey = identity.workflowRunId || identity.taskRunId;
-  return `${getProcessBootId()}:${executionKey}`;
+  const recovery = identity.recoveryStartedAt ? `:${identity.stepAttempt}:${identity.recoveryStartedAt}` : "";
+  return `${getProcessBootId()}:${executionKey}${recovery}`;
+}
+
+function digest(text: string) {
+  return createHash("sha256").update(text).digest("hex");
+}
+
+async function claimReceipt(
+  tx: TransactionClient, identity: RequestAuditIdentity, context: TransportAttemptContext, now: Date,
+): Promise<(CompletionResult & { replayed: true }) | undefined> {
+  const { taskRunId, workflowId, workflowRunId, stepId, stepAttempt, recoveryStartedAt } = identity;
+  if (!recoveryStartedAt) return;
+  if (!taskRunId || !workflowId || !workflowRunId || !stepId || !stepAttempt || stepAttempt < 2) {
+    throw new UnresolvedAttemptBlockError("AI 恢复身份缺失，请核对任务检查点。");
+  }
+  const active = await tx.backgroundTaskRun.findFirst({
+    where: { id: taskRunId, status: "running", cancelRequestedAt: null, finishedAt: null },
+    select: { pipelineCheckpointJson: true },
+  });
+  let step;
+  try {
+    step = JSON.parse(active?.pipelineCheckpointJson ?? "{}")?.__mastra?.step;
+  } catch {
+    throw new UnresolvedAttemptBlockError(`任务 ${taskRunId} 的步骤检查点损坏，请核对 Mastra 快照。`);
+  }
+  if (step?.status !== "running" || step.startedAt !== recoveryStartedAt ||
+      step.attempt !== stepAttempt || step.taskRunId !== taskRunId || step.workflowId !== workflowId ||
+      step.workflowRunId !== workflowRunId || step.stepId !== stepId) {
+    throw new UnresolvedAttemptBlockError(`任务 ${taskRunId} 已取消或恢复检查点变化，请核对当前执行方。`);
+  }
+  const receipt = context.receipt;
+  if (!receipt) return;
+  const scope = { taskRunId, workflowId, workflowRunId, stepId, logicalCallSlot: receipt.slot };
+  const conflict = await tx.aiRequestReceipt.findFirst({
+    where: { ...scope, OR: [
+      { claimedAttempt: { gte: stepAttempt } },
+      { stepAttempt, status: { in: ["in_flight", "succeeded"] } },
+    ] },
+    select: { requestId: true },
+  });
+  if (conflict) throw new UnresolvedAttemptBlockError(`恢复调用已被认领，请核对回执 ${conflict.requestId}。`);
+  const candidates = await tx.aiRequestReceipt.findMany({
+    where: { ...scope, eligibleAttempt: stepAttempt, stepAttempt: { lt: stepAttempt }, status: "succeeded" },
+    take: 2,
+  });
+  const row = candidates[0];
+  if (candidates.length > 1) throw new UnresolvedAttemptBlockError(`任务 ${taskRunId} 存在多条候选回执，请核对步骤 ${stepId}。`);
+  if (!row || row.operation !== context.usageKey || row.model !== context.model ||
+      row.attemptType !== context.attemptType || row.reuseFingerprint !== receipt.fingerprint ||
+      row.promptFingerprint !== context.promptFingerprint || row.parseSucceeded !== true ||
+      row.parseDiagnosticJson !== null || row.errorKind !== null || row.errorMessage !== null ||
+      row.finishReason !== "stop" || !row.responseRaw || row.responseTruncated ||
+      Buffer.byteLength(row.responseRaw, "utf8") > AI_RAW_MAX_BYTES ||
+      !row.responseExpiresAt || row.responseExpiresAt <= now ||
+      row.promptTokens === null || row.completionTokens === null || row.totalTokens === null ||
+      !row.tokenUsageSource || row.responseDigest !== digest(row.responseRaw) || !receipt.validate(row.responseRaw)) return;
+  const claim = await tx.aiRequestReceipt.updateMany({
+    where: { id: row.id, eligibleAttempt: stepAttempt, claimedAttempt: row.claimedAttempt,
+      responseExpiresAt: { gt: new Date() }, status: "succeeded" },
+    data: { claimedAttempt: stepAttempt, updatedAt: row.updatedAt },
+  });
+  if (!claim.count) throw new UnresolvedAttemptBlockError(`回执 ${row.requestId} 认领冲突，请核对恢复任务。`);
+  return {
+    replayed: true, text: row.responseRaw, finishReason: row.finishReason, reasoningLength: 0,
+    usage: {
+      model: row.model, promptTokens: row.promptTokens, completionTokens: row.completionTokens,
+      totalTokens: row.totalTokens, cachedTokens: 0, cachedTokensReported: false,
+      tokenUsageSource: row.tokenUsageSource === "provider" ? "provider" : row.tokenUsageSource === "mixed" ? "mixed" : "estimated",
+    },
+  };
 }
 
 export function createRequestAudit(
@@ -243,113 +317,77 @@ export function createRequestAudit(
       const identity = resolveIdentity();
       const taskRunId = identity?.taskRunId ?? null;
       const ownerId = resolveExecutionOwnerId(identity);
+      const base = {
+        requestId: context.requestId, operation: context.usageKey ?? "unknown",
+        attemptType: context.attemptType, model: context.model,
+        configFingerprint: configFingerprint(context.baseURL, context.model),
+        promptFingerprint: context.promptFingerprint, promptBytes: context.promptBytes,
+        ownerId, taskRunId, stepId: identity?.stepId ?? null,
+        workflowId: identity?.workflowId ?? null, workflowRunId: identity?.workflowRunId ?? null,
+      };
 
-      // F1 守卫：同任务存在 unknown（显式或孤儿封存）或他人 in_flight（SIGKILL
-      // 遗留 / 竞争恢复）时立即阻断；孤儿当场封存为 unknown（保留占用，不退款
-      // 不自动重试）。同任务内并发的不同请求共享本执行 ownerId，不受影响。
-      if (taskRunId) {
-        let blockedRequestId: string | null = null;
-        try {
-          await prisma.$transaction(async (tx) => {
+      // Guard, claim or budget admission share one transaction. Return the orphan
+      // block instead of throwing inside it so unknown remains durable.
+      try {
+        const result = await prisma.$transaction(async (tx) => {
+          if (taskRunId) {
             const unresolved = await tx.aiRequestReceipt.findFirst({
-              where: {
-                taskRunId,
-                OR: [
-                  { status: "unknown" },
-                  { status: "in_flight", ownerId: { not: ownerId } },
-                ],
-              },
+              where: { taskRunId, OR: [
+                { status: "unknown" },
+                { status: "in_flight", ownerId: null },
+                { status: "in_flight", ownerId: { not: ownerId } },
+              ] },
               orderBy: { createdAt: "asc" },
               select: { id: true, requestId: true, status: true },
             });
-            if (!unresolved) return;
-            if (unresolved.status === "in_flight") {
-              await tx.aiRequestReceipt.update({
-                where: { id: unresolved.id },
-                data: {
-                  status: "unknown",
-                  errorKind: "OrphanedInFlight",
-                  errorMessage: redact("进程崩溃遗留的未决调用，同任务恢复时立即封存（结局未知，保留预算占用）。").text,
-                },
-              });
+            if (unresolved) {
+              if (unresolved.status === "in_flight") {
+                await tx.aiRequestReceipt.update({
+                  where: { id: unresolved.id },
+                  data: { status: "unknown", errorKind: "OrphanedInFlight",
+                    errorMessage: "进程崩溃遗留的未决调用，保留预算占用。" },
+                });
+              }
+              return new UnresolvedAttemptBlockError(
+                `任务 ${taskRunId} 存在结局未知的 AI 调用（${unresolved.requestId}），同任务恢复期间禁止再次派发。`,
+              );
             }
-            blockedRequestId = unresolved.requestId;
-          });
-        } catch (error) {
-          if (error instanceof UnresolvedAttemptBlockError) throw error;
-          throw new RequestAuditStorageError(
-            `AI 请求恢复守卫检查失败，已阻止付费派发: ${error instanceof Error ? error.message : String(error)}`,
-            error,
-          );
-        }
-        if (blockedRequestId) {
-          const blockError = new UnresolvedAttemptBlockError(
-            `任务 ${taskRunId} 存在结局未知的 AI 调用（${blockedRequestId}），同任务恢复期间禁止再次派发。`,
-          );
-          await prisma.aiRequestReceipt.create({
-            data: {
-              requestId: context.requestId,
-              operation: context.usageKey ?? "unknown",
-              attemptType: context.attemptType,
-              model: context.model,
-              configFingerprint: configFingerprint(context.baseURL, context.model),
-              promptFingerprint: context.promptFingerprint,
-              promptBytes: context.promptBytes,
-              status: "blocked_unresolved",
-              ownerId,
-              errorMessage: redact(blockError.message).text,
-              taskRunId,
-              stepId: identity?.stepId ?? null,
-              workflowId: identity?.workflowId ?? null,
-              workflowRunId: identity?.workflowRunId ?? null,
-            },
-          }).catch(() => undefined);
-          throw blockError;
-        }
-      }
-
-      // 准入 + 回执创建同一事务：竞争恢复不能同时派发，被阻断尝试不消耗预算。
-      try {
-        await prisma.$transaction(async (tx) => {
+            if (identity?.recoveryStartedAt) {
+              const replay = await claimReceipt(tx, identity, context, now);
+              if (replay) return replay;
+              if (context.receipt) {
+                await tx.aiRequestReceipt.updateMany({
+                  where: { taskRunId, workflowRunId: identity.workflowRunId, stepId: identity.stepId,
+                    logicalCallSlot: context.receipt.slot, eligibleAttempt: identity.stepAttempt },
+                  data: { eligibleAttempt: null },
+                });
+              }
+            }
+          }
           const limit = readDailyChatRequestLimitStrict();
           await admitRequest(tx, limit, now);
           await sweepExpiredRawPayloads(tx, now);
           await tx.aiRequestReceipt.create({
             data: {
-              requestId: context.requestId,
-              operation: context.usageKey ?? "unknown",
-              attemptType: context.attemptType,
-              model: context.model,
-              configFingerprint: configFingerprint(context.baseURL, context.model),
-              promptFingerprint: context.promptFingerprint,
-              promptBytes: context.promptBytes,
+              ...base,
               status: "in_flight",
-              ownerId,
-              taskRunId,
-              stepId: identity?.stepId ?? null,
-              workflowId: identity?.workflowId ?? null,
-              workflowRunId: identity?.workflowRunId ?? null,
+              ...(context.receipt && identity?.stepAttempt && taskRunId && identity.stepId &&
+                identity.workflowId && identity.workflowRunId ? {
+                stepAttempt: identity.stepAttempt, logicalCallSlot: context.receipt.slot,
+                reuseFingerprint: context.receipt.fingerprint, eligibleAttempt: identity.stepAttempt,
+              } : {}),
             },
           });
         });
+        if (result instanceof UnresolvedAttemptBlockError) throw result;
+        return result;
       } catch (error) {
-        if (error instanceof RequestBudgetExceededError) {
+        if (error instanceof RequestBudgetExceededError || error instanceof UnresolvedAttemptBlockError) {
           await prisma.aiRequestReceipt.create({
             data: {
-              requestId: context.requestId,
-              operation: context.usageKey ?? "unknown",
-              attemptType: context.attemptType,
-              model: context.model,
-              configFingerprint: configFingerprint(context.baseURL, context.model),
-              promptFingerprint: context.promptFingerprint,
-              promptBytes: context.promptBytes,
-              status: "denied_budget",
-              ownerId,
+              ...base,
+              status: error instanceof RequestBudgetExceededError ? "denied_budget" : "blocked_unresolved",
               errorMessage: redact(error.message).text,
-              taskRunId,
-              stepId: identity?.stepId ?? null,
-              workflowId: identity?.workflowId ?? null,
-              workflowRunId: identity?.workflowRunId ?? null,
             },
           }).catch(() => undefined);
           throw error;
@@ -367,13 +405,16 @@ export function createRequestAudit(
         // The filter stores only validated codes on the item. Malformed
         // responses and transport errors may echo untrusted article text.
         const codesOnly = context.usageKey === "item_filter";
-        const { text, truncated } = !codesOnly && outcome.rawText !== undefined
+        const hasThinking = /<think(?:ing)?>/i.test(outcome.rawText ?? "");
+        const { text, truncated } = !codesOnly && !hasThinking && outcome.rawText !== undefined
           ? redact(outcome.rawText)
           : { text: null, truncated: false };
         await prisma.aiRequestReceipt.update({
-          where: { requestId: context.requestId },
+          where: { requestId: context.requestId, status: "in_flight" },
           data: {
             status: outcome.status,
+            responseDigest: context.receipt && text && text === outcome.rawText && !truncated &&
+              outcome.status === "succeeded" && outcome.finishReason === "stop" ? digest(text) : null,
             finishReason: outcome.finishReason ?? null,
             errorKind: outcome.errorName ?? null,
             errorMessage: !codesOnly && outcome.errorMessage ? redact(outcome.errorMessage).text : null,
@@ -395,6 +436,18 @@ export function createRequestAudit(
           `AI 请求回执结算失败: ${error instanceof Error ? error.message : String(error)}`,
           error,
         );
+      }
+    },
+
+    async recordParsed(requestId) {
+      try {
+        await prisma.aiRequestReceipt.updateMany({
+          where: { requestId, status: "succeeded", responseDigest: { not: null },
+            parseDiagnosticJson: null, eligibleAttempt: { not: null } },
+          data: { parseSucceeded: true },
+        });
+      } catch (error) {
+        throw new RequestAuditStorageError("无法保存 AI 回执解析成功标记，请检查审计存储。", error);
       }
     },
 

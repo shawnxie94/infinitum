@@ -2,7 +2,7 @@ import type { BackgroundTaskRun } from "@prisma/client";
 
 import { DEFAULT_POLL_INTERVAL_MS, DEFAULT_TASK_STALE_MS, MINUTE_MS } from "@/config/constants";
 import { prisma } from "@/lib/db";
-import { restartActiveAiWorkflowRuns } from "@/lib/ai-orchestration/runtime";
+import { activeRecoveryIds, restartActiveAiWorkflowRuns, withStartupRecovery } from "@/lib/ai-orchestration/runtime";
 import { enqueueItemProcessingRecoveryTask } from "@/lib/items/processing-recovery";
 import { dispatchTaskRun } from "@/lib/tasks/routing";
 import { computeNextRunAt } from "@/lib/tasks/scheduler";
@@ -142,6 +142,7 @@ export async function recoverStaleTaskRuns(
     excludeIds?: string[];
   },
 ) {
+  const excluded = [...(options?.excludeIds ?? []), ...activeRecoveryIds()];
   const staleBefore = new Date(now.getTime() - DEFAULT_TASK_STALE_MS);
   const staleReason = "Worker exited before completing the task.";
   const recoverInterruptedRuns = options?.recoverInterruptedRuns ?? false;
@@ -164,7 +165,7 @@ export async function recoverStaleTaskRuns(
         where: {
           status: "running",
           cancelRequestedAt: null,
-          ...(options?.excludeIds?.length ? { id: { notIn: options.excludeIds } } : {}),
+          ...(excluded.length ? { id: { notIn: excluded } } : {}),
           ...(recoverInterruptedRuns
             ? {}
             : {
@@ -388,7 +389,7 @@ export async function recoverWorkerStartupTasks(
   // the monitor row.
   // 启动恢复限时：resume 卡在慢 workflow（如上游超时风暴）时不能拖死主循环启动；
   // 超时后 resume 在后台自行收尾（lifecycle sink 投影终态），主循环立即接管调度。
-  const resumePromise = restartActiveRuns();
+  const resumePromise = withStartupRecovery(restartActiveRuns);
   // grace 计时器必须 unref：race 胜出后（resume 快速完成），残留 timer 会阻塞
   // 短命进程（如 crash-recovery fixture 子进程）的事件循环直至超时。
   await Promise.race([resumePromise, sleepUnrefed(WORKER_STARTUP_RECOVERY_GRACE_MS)]);

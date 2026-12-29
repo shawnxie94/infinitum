@@ -687,6 +687,7 @@ export async function processFeedItem({
 
     try {
       const understanding = await aiProvider.understandItem(understandingInput, {
+        urlHash: dedupeKeys.urlHash,
         title: originalTitle,
         sourceName,
         author,

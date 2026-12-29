@@ -104,24 +104,32 @@ export function createModelGateway(options: ModelGatewayOptions): ModelGateway {
     request: CompletionRequest,
     attemptType: UsageSnapshot["attemptType"],
     step?: StepExecutionIdentity,
-  ): Promise<{ text: string; usage: UsageSnapshot; requestId?: string } | null> {
+  ): Promise<{ text: string; usage: UsageSnapshot; requestId?: string; replayed?: boolean } | null> {
     if (!config.apiKey) return null;
-    options.onAttempt?.({
+    const recordAttempt = () => options.onAttempt?.({
       usageKey: request.usageKey,
       attemptType: !attemptType || attemptType === "stage_context" ? "initial" : attemptType,
       step,
     });
     // attemptType 随请求下发：传输层据此给每次真实调用（含结构化回退）打标。
-    const result = await transport({ ...request, attemptType }, config);
+    const receipt = request.receipt;
+    if (!receipt) recordAttempt();
+    const result = await transport({
+      ...request, attemptType,
+      ...(receipt ? { receipt: { ...receipt, onDispatch: () => {
+        recordAttempt();
+        receipt.onDispatch?.();
+      } } } : {}),
+    }, config);
     const usage: UsageSnapshot = { ...result.usage, attemptType, step };
-    options.onUsage?.(usage, request.usageKey);
+    if (!result.replayed) options.onUsage?.(usage, request.usageKey);
     if (request.requireCompleteJson && result.finishReason === "length") {
       throw new InvalidJsonModelResponse(
         `模型 JSON 输出被截断（finish_reason=length，content=${result.text.length} 字符，reasoning=${result.reasoningLength} 字符）`,
       );
     }
     const text = result.text ? (options.normalizeText ? options.normalizeText(result.text) : result.text) : "";
-    return { text, usage, requestId: result.requestId };
+    return { text, usage, requestId: result.requestId, ...(result.replayed ? { replayed: true } : {}) };
   }
 
   async function completeTextWithCircuitBreaker(
@@ -140,7 +148,7 @@ export function createModelGateway(options: ModelGatewayOptions): ModelGateway {
 
     try {
       const result = await completeTextOnce(selectedConfig, request, effectiveAttemptType, step);
-      if (!isDefaultModel && isSameModelApiConfig(selectedConfig, config)) {
+      if (!result?.replayed && !isDefaultModel && isSameModelApiConfig(selectedConfig, config)) {
         recordSuccess(config);
       }
       return result;
@@ -245,6 +253,7 @@ export function createModelGateway(options: ModelGatewayOptions): ModelGateway {
                 { role: "system", content: request.systemPrompt },
                 { role: "user", content: userContent },
               ],
+              receipt: request.receipt && { ...request.receipt, round: attempt },
               temperature: request.temperature,
               maxTokens: request.maxTokens,
               topP: request.topP,

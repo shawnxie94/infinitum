@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { BackgroundTaskRun } from "@prisma/client";
 
 import { prisma } from "@/lib/db";
@@ -282,8 +283,31 @@ async function projectTaskAiUsage(taskRunId: string, value: unknown, identity?: 
   }
   const mastra = asCheckpointRecord(checkpoint.__mastra);
   const rawByStep = asCheckpointRecord(mastra.aiUsageByStep);
+  // Single-item ai_call projects once, after the parser returns. A crash can
+  // precede that projection too. Restore the original bucket, never a new one.
+  let sourceAttempt = identity?.attempt;
+  if (identity && identity.attempt > 1 && projection.actual === 0 &&
+      identity.stepId === `${identity.workflowId}-ai_call`) {
+    const receipt = await prisma.aiRequestReceipt.findFirst({
+      where: { taskRunId, workflowRunId: identity.workflowRunId, stepId: identity.stepId,
+        claimedAttempt: identity.attempt, operation: "item_understanding", status: "succeeded" },
+      select: { stepAttempt: true, model: true, promptTokens: true, completionTokens: true,
+        totalTokens: true, tokenUsageSource: true },
+    });
+    if (receipt?.stepAttempt) {
+      sourceAttempt = receipt.stepAttempt;
+      projection.actual = projection.estimated = 1;
+      projection.breakdown = [{
+        key: "item_understanding", label: "条目理解", actual: 1, estimated: 1, modelNames: [receipt.model],
+        promptTokens: receipt.promptTokens ?? undefined, completionTokens: receipt.completionTokens ?? undefined,
+        totalTokens: receipt.totalTokens ?? undefined,
+        tokenUsageSource: receipt.tokenUsageSource === "provider" ? "provider"
+          : receipt.tokenUsageSource === "mixed" ? "mixed" : "estimated",
+      }];
+    }
+  }
   const usageKey = identity
-    ? [identity.workflowRunId ?? "unknown-run", identity.stepId, identity.attempt, identity.retryCount].join(":")
+    ? [identity.workflowRunId ?? "unknown-run", identity.stepId, sourceAttempt, identity.retryCount].join(":")
     : null;
   if (usageKey && Object.prototype.hasOwnProperty.call(rawByStep, usageKey)) return;
   const stageDetail = identity ? summarizeAiUsageForStage(projection) : null;
@@ -351,7 +375,96 @@ async function mirrorScheduledTaskTerminalState(taskRunId: string) {
   await markScheduledTaskRunFinished(row.kind, row, row.status);
 }
 
-const sink: WorkflowTaskSink = {
+// Permission lives only in the async chain of restartAllActiveWorkflowRuns.
+// Capture before restart so competing executors cannot promote a newer attempt.
+type StartupScope = {
+  snapshots: Map<string, string | null>;
+  permits: Map<string, string>;
+  active: Set<string>;
+};
+const startup = new AsyncLocalStorage<StartupScope>();
+const resumingTasks = new Set<string>();
+export function activeRecoveryIds() {
+  return [...resumingTasks];
+}
+
+export async function withStartupRecovery(restart: () => Promise<void>) {
+  const rows = await prisma.backgroundTaskRun.findMany({
+    where: { status: "running", finishedAt: null, cancelRequestedAt: null },
+    select: { id: true, pipelineCheckpointJson: true },
+  });
+  const snapshots = new Map(rows.map(row => [row.id, row.pipelineCheckpointJson]));
+  const scope: StartupScope = { snapshots, permits: new Map(), active: new Set() };
+  try {
+    await startup.run(scope, restart);
+  } finally {
+    for (const id of scope.active) resumingTasks.delete(id);
+    scope.permits.clear();
+    snapshots.clear();
+  }
+}
+
+async function beginRecoveredStep(event: TaskStepLifecycleEvent) {
+  const scope = startup.getStore();
+  const id = event.taskRunId;
+  if (!id || !scope || event.event !== "start") return false;
+  const raw = scope.snapshots.get(id);
+  if (!raw) return false;
+  if (resumingTasks.has(id)) throw new Error(`任务 ${id} 已有恢复执行方，请检查 worker。`);
+  let checkpoint: CheckpointRecord;
+  try {
+    checkpoint = asCheckpointRecord(JSON.parse(raw));
+  } catch {
+    throw new Error(`任务 ${id} 恢复检查点损坏，请核对步骤与 AI 回执。`);
+  }
+  const mastra = asCheckpointRecord(checkpoint.__mastra);
+  const previous = asCheckpointRecord(mastra.step);
+  if (previous.status !== "running") {
+    scope.snapshots.delete(id);
+    return false;
+  }
+  if (!event.workflowId || !event.workflowRunId || previous.workflowRunId !== event.workflowRunId ||
+      previous.workflowId !== event.workflowId || previous.taskRunId !== id ||
+      previous.stepId !== event.stepId || previous.version !== 1 ||
+      !Number.isSafeInteger(event.attempt) || event.attempt < 2 ||
+      previous.attempt !== event.attempt - 1 || previous.retryCount !== event.retryCount) {
+    throw new Error(`任务 ${id} 恢复步骤或尝试不匹配，请核对 Mastra 快照。`);
+  }
+  await prisma.$transaction(async tx => {
+    const updated = await tx.backgroundTaskRun.updateMany({
+      where: { id, status: "running", cancelRequestedAt: null, finishedAt: null, pipelineCheckpointJson: raw },
+      data: { pipelineCheckpointJson: JSON.stringify({
+        ...checkpoint, __mastra: { ...mastra, step: event.checkpoint, lifecycle: event, checkpoint: event.checkpoint },
+      }) },
+    });
+    if (!updated.count) throw new Error(`任务 ${id} 已取消或恢复冲突，请核对执行方。`);
+    // Carry forward even untouched slots if recovery itself crashes before the call.
+    // Leave the timestamp of the original settlement/parse evidence unchanged.
+    await tx.$executeRaw`
+      UPDATE ai_request_receipts SET eligibleAttempt = ${event.attempt}
+      WHERE taskRunId = ${id} AND workflowRunId = ${event.workflowRunId}
+        AND workflowId = ${event.workflowId} AND stepId = ${event.stepId}
+        AND eligibleAttempt = ${event.attempt - 1} AND parseSucceeded = 1 AND status = 'succeeded'
+    `;
+  });
+  resumingTasks.add(id);
+  scope.active.add(id);
+  scope.snapshots.delete(id);
+  scope.permits.set(id, event.checkpoint.startedAt);
+  return true;
+}
+
+export const workflowTaskSink: WorkflowTaskSink = {
+  async runWithExecutionContext(step, row, execute) {
+    const scope = startup.getStore();
+    const recovering = scope?.permits.get(row.id) === step.startedAt;
+    if (recovering) scope?.permits.delete(row.id);
+    return runWithRequestAuditContext({
+      taskRunId: row.id, workflowId: step.workflowId, workflowRunId: step.workflowRunId,
+      stepId: step.stepId, stepAttempt: step.attempt, entityId: row.entityId,
+      recoveryStartedAt: recovering ? step.startedAt : undefined,
+    }, execute);
+  },
   async getTaskRun(taskRunId) {
     // 返回完整行：执行体及其下游（timeline/进度等）会消费 startedAt 等投影外字段
     const row = await prisma.backgroundTaskRun.findUnique({
@@ -414,7 +527,9 @@ const sink: WorkflowTaskSink = {
         data: { errorSummary: `[${event.failureKind ?? "unknown"}] ${event.errorMessage}`.slice(0, 500) },
       });
     }
+    const recovered = await beginRecoveredStep(event);
     await projectTaskStepTiming(event);
+    if (recovered) return;
     if (!event.taskRunId) return;
     await mergeTaskCheckpoint(event.taskRunId, {
       __mastra: {
@@ -478,7 +593,7 @@ export function getAiRuntime(): AiRuntime {
       WORKFLOW_KINDS.map((kind) => {
         const definition = WORKFLOW_TASK_DEFINITIONS[kind];
         if (!definition) throw new Error(`No declarative workflow definition registered for ${kind}.`);
-        return [kind, createDomainTaskRunWorkflow({ definition, sink })];
+        return [kind, createDomainTaskRunWorkflow({ definition, sink: workflowTaskSink })];
       }),
     );
     runtimeSingleton = createAiRuntime({ workflows });
