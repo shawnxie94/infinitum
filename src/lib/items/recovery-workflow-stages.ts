@@ -11,16 +11,17 @@ import { invalidateFeedCache } from "@/lib/feed/cache";
 import { invalidateEventBriefingCache } from "@/lib/events/cache";
 import {
   buildEventSignatureFromItemFields,
-  classifyItemProcessingRecoveryReasons,
+  clearItemProcessingRetryState,
   degradeExhaustedAggregationItem,
   scheduleItemProcessingRetry,
 } from "@/lib/items/processing-state";
+import { understandingFailure, UNDERSTANDING_BLOCKED } from "@/lib/ingestion/content-input";
 import { reanalyzeItem, regenerateItemContent } from "@/lib/items/service";
 import { updateTaskRun } from "@/lib/tasks/service";
 import { createTaskAiUsageTracker } from "@/lib/tasks/ai-usage";
 import type { DomainTaskContext } from "@infinitum/ai/orchestration/task-definition";
 import { getIngestionRuntimeConfig } from "@/lib/settings/service";
-import { listRecoveryCandidates, type RecoveryCandidate } from "@/lib/items/processing-recovery";
+import { classifyItemProcessingRecoveryReasons, listRecoveryCandidates, type RecoveryCandidate } from "@/lib/items/processing-recovery";
 
 export type RecoveryWorkflowPayload = {
   now: string;
@@ -67,6 +68,7 @@ async function processCandidate(
   now: Date,
   checkCancellation: () => Promise<void>,
 ): Promise<{
+  errorMessage?: string;
   recovered: boolean;
   degraded: boolean;
   reassigned: boolean;
@@ -90,6 +92,12 @@ async function processCandidate(
         },
       },
     });
+    if (refreshed.errorMessage?.startsWith(UNDERSTANDING_BLOCKED)) {
+      return {
+        recovered: false, degraded: false, reassigned: false, feedInvalidated: false,
+        affectedClusterIds: [], errorMessage: refreshed.errorMessage,
+      };
+    }
     const remaining = classifyItemProcessingRecoveryReasons({
       ...refreshed,
       hasActiveSplitChildren: refreshed._count.aggregationSplitChildren > 0,
@@ -112,6 +120,12 @@ async function processCandidate(
   }
 
   const outcome = await reanalyzeItem(candidate.id, { aiProvider });
+  if (outcome.failedFields.includes("analysis") && outcome.failedFields.includes("summary")) {
+    return {
+      recovered: false, degraded: false, reassigned: false, feedInvalidated: false,
+      affectedClusterIds: [], errorMessage: outcome.item.errorMessage ?? "无有效摘要或分析",
+    };
+  }
   const refreshed = await prisma.item.findUniqueOrThrow({
     where: { id: candidate.id },
     include: {
@@ -276,20 +290,26 @@ export async function executeRecoveryWorkflowStage(
       processedIds.add(candidate.id);
       try {
         const result = await processCandidate(candidate, provider, now, context.checkCancellation);
+        if (result.errorMessage) issues.push(`${candidate.id}: ${result.errorMessage}`);
         if (result.recovered) recoveredCount += 1;
         if (result.degraded) degradedCount += 1;
         if (result.reassigned) reassignedCount += 1;
         feedInvalidated ||= result.feedInvalidated;
         for (const clusterId of result.affectedClusterIds) affectedClusterIds.add(clusterId);
       } catch (error) {
+        await context.checkCancellation();
         const message = error instanceof Error ? error.message : "Unknown recovery error";
         issues.push(`${candidate.id}: ${message}`);
-        await scheduleItemProcessingRetry({
-          itemId: candidate.id,
-          reasons: [`recovery_error:${message}`],
-          attemptCount: candidate.processingAttemptCount,
-          now,
-        });
+        if (understandingFailure(error).startsWith(UNDERSTANDING_BLOCKED)) {
+          await clearItemProcessingRetryState(candidate.id);
+        } else {
+          await scheduleItemProcessingRetry({
+            itemId: candidate.id,
+            reasons: [`recovery_error:${message}`],
+            attemptCount: candidate.processingAttemptCount,
+            now,
+          });
+        }
       }
       const snapshot = aiUsage.snapshot();
       await updateTaskRun(taskRunId, {

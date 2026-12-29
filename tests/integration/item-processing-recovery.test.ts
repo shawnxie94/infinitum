@@ -89,6 +89,24 @@ describe("item processing recovery task", () => {
     });
   }
 
+  it.each(["allowed", "restored", "filtered"] as const)("keeps %s results on unusable reanalysis", async (moderationStatus) => {
+    const parent = await createParent();
+    const previous = await prisma.item.update({
+      where: { id: parent.id },
+      data: { moderationStatus, status: moderationStatus === "filtered" ? "filtered" : "processed",
+        summaryText: "有效摘要", aiProcessedAt: new Date() },
+    });
+    const result = await reanalyzeItem(parent.id, { aiProvider: buildUnderstandingProvider({
+      summary: "", summaryValid: false, analysisValid: false, aggregationValid: false,
+    }) });
+    expect(result.failedFields).toEqual(["summary", "analysis", "aggregation"]);
+    expect(result.item).toMatchObject({
+      status: previous.status, moderationStatus, summaryStatus: "succeeded", analysisStatus: "succeeded",
+      aiProcessedAt: previous.aiProcessedAt, summaryText: previous.summaryText, aggregationParseStatus: "parsed",
+      errorMessage: expect.stringContaining("无有效"),
+    });
+  });
+
   it("preserves manual filtering on a successful reparse until explicitly restored", async () => {
     const parent = await createParent();
     const event = {
@@ -163,6 +181,17 @@ describe("item processing recovery task", () => {
     expect(updatedParent.aggregationParseStatus).toBe("parsed");
     expect(updatedParent.summaryText).toContain("重分析后的有效摘要");
     expect(updatedParent.errorMessage).toContain("保留现有拆分");
+    const understandItem = vi.fn().mockRejectedValue(Object.assign(new Error("model refusal"), {
+      data: { error: { code: "1301" } },
+    }));
+    const aiProvider = buildAiProviderMock({ understandItem });
+    await expect(reanalyzeItem(parent.id, { aiProvider })).rejects.toThrow("model refusal");
+    await expect(reanalyzeItem(parent.id, { aiProvider })).rejects.toThrow("1301");
+    expect(understandItem).toHaveBeenCalledOnce();
+    expect(await prisma.item.findUniqueOrThrow({ where: { id: parent.id } })).toMatchObject({
+      status: "processed", summaryText: updatedParent.summaryText, aggregationParseStatus: "parsed",
+      errorMessage: expect.stringContaining("1301"),
+    });
     expect(updatedChild.moderationStatus).toBe("allowed");
     expect(updatedChild.status).toBe("processed");
     expect(

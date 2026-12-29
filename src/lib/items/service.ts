@@ -20,14 +20,21 @@ import { invalidateFeedCache } from "@/lib/feed/cache";
 import { invalidateEventBriefingCache } from "@/lib/events/cache";
 import { archiveItemDedupeHistories } from "@/lib/feed/repository";
 import { shouldTranslateTitle } from "@/lib/feed/presentation";
-import { buildItemUnderstandingInput, MISSING_ARTICLE_BODY } from "@/lib/ingestion/content-input";
+import {
+  buildItemUnderstandingInput,
+  hasUsableUnderstanding,
+  MISSING_ARTICLE_BODY,
+  UNDERSTANDING_BLOCKED,
+  UNDERSTANDING_FAILED,
+  understandingFailure,
+} from "@/lib/ingestion/content-input";
 import { evaluateStaleContent, STALE_CONTENT_MODERATION_REASON } from "@/lib/ingestion/staleness";
 import { normalizeStoredEventType } from "@/lib/clusters/normalization";
 import { getEventTypeRegistrySnapshot } from "@/lib/event-types/registry";
 import { getIngestionRuntimeConfig } from "@/lib/settings/service";
 import { getItemEntityNamesFromEvent, replaceItemEntities } from "@/lib/entities/service";
+import { classifyItemProcessingRecoveryReasons } from "@/lib/items/processing-recovery";
 import {
-  classifyItemProcessingRecoveryReasons,
   clearItemProcessingRetryState,
   scheduleItemProcessingRetry,
 } from "@/lib/items/processing-state";
@@ -77,14 +84,22 @@ async function resolveItemUnderstanding(
   item: Item & { source: { name: string } },
 ): Promise<ItemUnderstandingResult> {
   if (item.status === "failed" && item.errorMessage === MISSING_ARTICLE_BODY) throw new Error(MISSING_ARTICLE_BODY);
+  if (item.errorMessage?.startsWith(UNDERSTANDING_BLOCKED)) throw new Error(item.errorMessage);
   const input = buildItemUnderstandingInput(item);
 
-  return aiProvider.understandItem(input, {
-    title: item.originalTitle,
-    sourceName: item.source.name,
-    publishedAt: item.publishedAt.toISOString().slice(0, 10),
-    translateTitle: shouldTranslateTitle(item.originalTitle),
-  });
+  try {
+    return await aiProvider.understandItem(input, {
+      title: item.originalTitle,
+      sourceName: item.source.name,
+      publishedAt: item.publishedAt.toISOString().slice(0, 10),
+      translateTitle: shouldTranslateTitle(item.originalTitle),
+    });
+  } catch (error) {
+    if (error instanceof Error && error.name === "AbortError") throw error;
+    const errorMessage = understandingFailure(error);
+    await prisma.item.update({ where: { id: item.id }, data: { errorMessage } });
+    throw error;
+  }
 }
 
 function serializeEventSignature(eventSignature?: {
@@ -247,7 +262,7 @@ export async function regenerateItemContent(
               summaryStatus: "failed" as const,
             }
           : {}),
-        errorMessage: error instanceof Error ? error.message : "Unknown regeneration error",
+        errorMessage: understandingFailure(error),
       },
     });
   }
@@ -317,7 +332,7 @@ export async function manuallyFilterItem(itemId: string, options?: RegenerationO
       clusterId: null,
       manualClusterAssignedAt: null,
       restoredByAdminAt: null,
-      errorMessage: null,
+      errorMessage: item.errorMessage?.startsWith(UNDERSTANDING_BLOCKED) ? item.errorMessage : null,
     },
     include: { source: true },
   });
@@ -570,6 +585,7 @@ export async function reanalyzeItem(itemId: string, options?: RegenerationOption
 
   const hasActiveSplitChildren = item._count.aggregationSplitChildren > 0;
   const aiProvider = await resolveAiProvider(options?.aiProvider);
+  if (item.errorMessage?.startsWith(UNDERSTANDING_BLOCKED)) throw new Error(item.errorMessage);
   const understanding = options?.precomputedUnderstanding
     ?? await resolveItemUnderstanding(aiProvider, item);
   const summaryText = understanding.diagnostics.summaryValid
@@ -584,6 +600,21 @@ export async function reanalyzeItem(itemId: string, options?: RegenerationOption
       ? ["aggregation" as const]
       : []),
   ];
+  if (!hasUsableUnderstanding(understanding)) {
+    const updated = await prisma.item.update({
+      where: { id: item.id },
+      data: {
+        errorMessage: UNDERSTANDING_FAILED + "：无有效摘要或分析",
+        ...(item.summaryStatus === "pending" ? { summaryStatus: "failed" as const } : {}),
+        ...(item.analysisStatus === "pending" ? { analysisStatus: "failed" as const } : {}),
+      },
+      include: { source: true },
+    });
+    if (item.status === "failed" || item.processingAttemptCount > 0) {
+      await syncItemProcessingRetryState(item.id);
+    }
+    return { item: updated, failedFields };
+  }
   const candidate: AggregationReparseCandidate = {
     id: item.id,
     sourceId: item.sourceId,
@@ -622,10 +653,11 @@ export async function reanalyzeItem(itemId: string, options?: RegenerationOption
   const moderationDetail = staleness?.stale ? staleness.detail : item.moderationDetail;
   const stalenessFilterReason = staleness?.stale ? staleness.reason : null;
   const analysisStatus = understanding.diagnostics.analysisValid ? "succeeded" : "failed";
-  const summaryStatus = understanding.diagnostics.summaryValid ? "succeeded" : "failed";
+  const summaryStatus = understanding.diagnostics.summaryValid || item.summaryStatus === "succeeded" ? "succeeded" : "failed";
   const aggregationIsValid = aggregationDetectionEnabled && understanding.diagnostics.aggregationValid;
 
-  if (!understanding.diagnostics.analysisValid || (aggregationDetectionEnabled && !understanding.diagnostics.aggregationValid)) {
+  if (!understanding.diagnostics.analysisValid ||
+      (item.status !== "failed" && aggregationDetectionEnabled && !understanding.diagnostics.aggregationValid)) {
     const aggregationInvalid =
       aggregationDetectionEnabled && !understanding.diagnostics.aggregationValid;
     // An aggregation parent with live split children keeps its split even when
@@ -636,7 +668,8 @@ export async function reanalyzeItem(itemId: string, options?: RegenerationOption
       data: {
         summaryText,
         summaryStatus,
-        ...(!understanding.diagnostics.analysisValid
+        ...(item.status === "failed" ? { status: "processed" as const } : {}),
+        ...(!understanding.diagnostics.analysisValid && item.analysisStatus !== "succeeded"
           ? { analysisStatus: "failed" as const, aiProcessedAt: null }
           : {}),
         ...(aggregationInvalid
@@ -1102,7 +1135,7 @@ async function reparseAggregationCandidate(
         translateTitle: shouldTranslateTitle(candidate.originalTitle),
       },
     );
-    if (!understanding.diagnostics.aggregationValid) {
+    if (!hasUsableUnderstanding(understanding) || !understanding.diagnostics.aggregationValid) {
       throw new Error("Unified item understanding returned an invalid aggregation result");
     }
     const parsedAggregation = understanding.aggregation;
@@ -1201,6 +1234,7 @@ async function reparseAggregationCandidate(
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown reparse error";
+    const diagnosis = understandingFailure(error);
 
     if (options.retireExistingChildrenOnFailure) {
       for (const clusterId of await collectAggregationChildClusterIds(candidate.id)) {
@@ -1214,6 +1248,7 @@ async function reparseAggregationCandidate(
       data: {
         aggregationCheckedAt: new Date(),
         aggregationParseStatus: AGGREGATION_PARSE_STATUS.failed,
+        ...(diagnosis.startsWith(UNDERSTANDING_BLOCKED) ? { errorMessage: diagnosis } : {}),
       },
     });
 
@@ -1248,6 +1283,7 @@ async function listItemReparseCandidates(candidateIds?: string[]) {
         { isAggregation: false, aggregationParseStatus: null },
         { aggregationParseStatus: { in: RETRIABLE_AGGREGATION_PARSE_STATUSES } },
       ],
+      NOT: { AND: [{ errorMessage: { not: null } }, { errorMessage: { startsWith: UNDERSTANDING_BLOCKED } }] },
       AND: [{ OR: [{ fullText: { not: null } }, { rssContent: { not: null } }, { rssExcerpt: { not: null } }] }],
       source: { is: { aggregationDetectionEnabled: true, enabled: true } },
     },

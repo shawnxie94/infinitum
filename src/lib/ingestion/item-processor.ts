@@ -23,9 +23,17 @@ import {
   evaluateStaleContent,
   STALE_CONTENT_MODERATION_REASON,
 } from "@/lib/ingestion/staleness";
-import { articleEvidence, buildItemUnderstandingInput, MISSING_ARTICLE_BODY } from "@/lib/ingestion/content-input";
 import {
-  classifyItemProcessingRecoveryReasons,
+  articleEvidence,
+  buildItemUnderstandingInput,
+  hasUsableUnderstanding,
+  MISSING_ARTICLE_BODY,
+  UNDERSTANDING_BLOCKED,
+  UNDERSTANDING_FAILED,
+  understandingFailure,
+} from "@/lib/ingestion/content-input";
+import { classifyItemProcessingRecoveryReasons } from "@/lib/items/processing-recovery";
+import {
   clearItemProcessingRetryState,
   degradeExhaustedAggregationItem,
   scheduleItemProcessingRetry,
@@ -297,6 +305,8 @@ export function canReuseExistingByUrl(
       lookup &&
       existing.urlHash === lookup.dedupeKeys.urlHash &&
       (isCompletedExistingItem(existing) ||
+        existing.errorMessage?.startsWith(UNDERSTANDING_BLOCKED) ||
+        (existing.status === "failed" && existing.errorMessage?.startsWith(UNDERSTANDING_FAILED)) ||
         (existing.status === "failed" && existing.errorMessage === MISSING_ARTICLE_BODY &&
           existing.originalTitle === lookup.originalTitle && existing.rssContent === lookup.rssContent &&
           existing.rssExcerpt === lookup.rssExcerpt)),
@@ -685,6 +695,7 @@ export async function processFeedItem({
     });
     const understandingStartedAt = Date.now();
 
+    let receivedUnderstanding = false;
     try {
       const understanding = await aiProvider.understandItem(understandingInput, {
         urlHash: dedupeKeys.urlHash,
@@ -695,6 +706,9 @@ export async function processFeedItem({
         publishedAt: resolvedPublishedAt.value.toISOString().slice(0, 10),
         translateTitle,
       });
+      signal?.throwIfAborted();
+      if (!hasUsableUnderstanding(understanding)) throw new Error("无有效摘要或分析");
+      receivedUnderstanding = true;
       addElapsed(timings, "analysisMs", understandingStartedAt);
 
       summaryText = understanding.diagnostics.summaryValid
@@ -857,9 +871,27 @@ export async function processFeedItem({
     } catch (error) {
       addElapsed(timings, "analysisMs", understandingStartedAt);
       if (signal?.aborted) throw error;
-      appendIssue(issues, error, "Unknown item understanding error");
+      if (!receivedUnderstanding) {
+        const diagnosis = understandingFailure(error);
+        issues.unshift(diagnosis);
+        // A failed refresh must not replace an earlier result, detach its
+        // cluster, or re-evaluate live split children.
+        if (existing && (hasActiveSplitChildren || existing.restoredByAdminAt ||
+            existing.moderationStatus === "restored" || hasSucceededSummary(existing) || hasSucceededAnalysis(existing))) {
+          const retained = await prisma.item.update({
+            where: { id: existing.id },
+            data: { errorMessage: issues.join(" | ") },
+          });
+          return {
+            id: retained.id, status: retained.status, isNew, fullTextFetched, errorMessage: retained.errorMessage,
+            metrics: { summaryFailed: true, analysisFailed: true, timings: finalizeTimings() },
+          };
+        }
+      } else {
+        appendIssue(issues, error, "Unknown item understanding error");
+      }
       summaryStatus = "failed";
-      summaryText = existing?.summaryText ?? buildFallbackSummary(rssExcerpt);
+      summaryText = receivedUnderstanding ? existing?.summaryText ?? buildFallbackSummary(rssExcerpt) : null;
       summaryFailed = true;
       analysisStatus = "failed";
       analysisFailed = true;
@@ -872,7 +904,7 @@ export async function processFeedItem({
       }
     }
 
-    status = moderationStatus === "filtered" ? "filtered" : "processed";
+    status = moderationStatus === "filtered" ? "filtered" : receivedUnderstanding ? "processed" : "failed";
   } else {
     if (shouldTranslateTitle(originalTitle)) {
       translatedTitle = originalTitle;
@@ -935,8 +967,8 @@ export async function processFeedItem({
       aggregationCheckedAt,
       aggregationParseStatus,
       aiProcessedAt: analysisStatus === "succeeded" ? new Date() : null,
-      clusterId: moderationStatus === "filtered" || isAggregation ? null : existing?.clusterId ?? null,
-      manualClusterAssignedAt: moderationStatus === "filtered" || isAggregation ? null : existing?.manualClusterAssignedAt ?? null,
+      clusterId: status !== "processed" || isAggregation ? null : existing?.clusterId ?? null,
+      manualClusterAssignedAt: status !== "processed" || isAggregation ? null : existing?.manualClusterAssignedAt ?? null,
       errorMessage: issues.length > 0 ? issues.join(" | ") : null,
     },
   );
@@ -955,7 +987,7 @@ export async function processFeedItem({
   }
 
   let affectedClusterId: string | null = null;
-  if (moderationStatus === "filtered" || isAggregation) {
+  if (status !== "processed" || isAggregation) {
     if (existing?.clusterId) {
       affectedClusterId = existing.clusterId;
     }

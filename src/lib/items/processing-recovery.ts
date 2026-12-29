@@ -7,11 +7,24 @@ import {
 import { RETRIABLE_AGGREGATION_PARSE_STATUSES } from "@/lib/aggregation/status";
 import { prisma } from "@/lib/db";
 import {
-  classifyItemProcessingRecoveryReasons,
+  classifyItemProcessingRecoveryReasons as classifyProcessedItem,
   type ItemProcessingRecoveryReason,
 } from "@/lib/items/processing-state";
 import { RecoveryQueueBusyError } from "@/lib/tasks/repository";
 import { enqueueRecoveryTaskRunIfIdle } from "@/lib/tasks/service";
+import { UNDERSTANDING_FAILED, UNDERSTANDING_BLOCKED } from "@/lib/ingestion/content-input";
+
+export function classifyItemProcessingRecoveryReasons(
+  item: Parameters<typeof classifyProcessedItem>[0] & { errorMessage?: string | null },
+): ItemProcessingRecoveryReason[] {
+  if (item.errorMessage?.startsWith(UNDERSTANDING_BLOCKED)) return [];
+  if (item.status === "failed" && item.errorMessage?.startsWith(UNDERSTANDING_FAILED) &&
+      item.moderationStatus === "allowed" && item.source?.aiParsingEnabled && !item.hasActiveSplitChildren) {
+    // Never degrade a failed first understanding into a regular aggregation.
+    return ["summary_failed", "analysis_failed"];
+  }
+  return classifyProcessedItem(item);
+}
 
 export type RecoveryCandidate = {
   id: string;
@@ -40,7 +53,7 @@ export async function listRecoveryCandidates(now: Date): Promise<RecoveryCandida
   const since = new Date(now.getTime() - ITEM_PROCESSING_RECOVERY_LOOKBACK_MS);
   const rows = await prisma.item.findMany({
     where: {
-      status: "processed",
+      NOT: { AND: [{ errorMessage: { not: null } }, { errorMessage: { startsWith: UNDERSTANDING_BLOCKED } }] },
       moderationStatus: { in: ["allowed", "restored"] },
       parentItemId: null,
       updatedAt: { gte: since },
@@ -50,6 +63,10 @@ export async function listRecoveryCandidates(now: Date): Promise<RecoveryCandida
         { nextProcessingRetryAt: { lte: now } },
       ],
       AND: [
+        { OR: [
+          { status: "processed" },
+          { status: "failed", errorMessage: { startsWith: UNDERSTANDING_FAILED } },
+        ] },
         {
           OR: [
             { summaryStatus: "failed" },
@@ -92,6 +109,7 @@ export async function listRecoveryCandidates(now: Date): Promise<RecoveryCandida
       originalTitle: true,
       clusterId: true,
       status: true,
+      errorMessage: true,
       moderationStatus: true,
       isAggregation: true,
       aggregationParseStatus: true,

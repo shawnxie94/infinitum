@@ -3,6 +3,9 @@ import type { BackgroundTaskRun } from "@prisma/client";
 import type { DomainTaskContext } from "@infinitum/ai/orchestration/task-definition";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { getTodayDailyReportDate } from "@/lib/daily-report/date";
+import { listDailyReportCandidates } from "@/lib/daily-report/repository";
+import { listRecoveryCandidates } from "@/lib/items/processing-recovery";
 import { manuallyFilterItem, reanalyzeItem, restoreFilteredItem } from "@/lib/items/service";
 import { createInterestFilter } from "@/lib/ai/interest-filter";
 import { listFeedItems } from "@/lib/feed/repository";
@@ -2471,7 +2474,64 @@ describe("ingestion workflow stages", () => {
     });
   });
 
-  it("falls back to processed items when article fetch and ai enrichment fail", async () => {
+  it.each([
+    ["1301 content safety", false],
+    ["UnknownTransportOutcomeError", false],
+    ["finish_reason=length", true],
+    ["Invalid JSON", true],
+    ["empty", true],
+  ])("isolates unusable understanding %s from publication and repeat RSS requests", async (failure, retryable) => {
+    const understandItem = failure === "empty"
+      ? vi.fn().mockResolvedValue({
+          summary: "", diagnostics: { summaryValid: false, analysisValid: false, aggregationValid: true },
+          aggregation: { isAggregation: true, events: [{ oneLiner: "不可拆分" }] },
+        })
+      : vi.fn().mockRejectedValue(Object.assign(new Error(failure), { name: failure }));
+    const options = {
+      parser: { parseURL: vi.fn().mockResolvedValue({ items: [
+        { title: "短消息", content: "新版本已发布。", link: "https://offline.invalid/update" },
+      ] }) },
+      aiProvider: buildAiProviderMock({ understandItem }),
+      sourceConfigs: [{ name: "技术", rssUrl: "https://offline.invalid/rss", siteUrl: "https://offline.invalid",
+        enabled: true, aiParsingEnabled: true, aggregationDetectionEnabled: true }],
+      fullTextFetchThreshold: 0, blacklist: [], now: new Date(),
+    };
+    await runIngestionWorkflowStagesForTest(options);
+    const row = await prisma.item.findFirstOrThrow();
+    expect(row).toMatchObject({
+      status: "failed", summaryStatus: "failed", analysisStatus: "failed", moderationStatus: "allowed",
+      summaryText: null, clusterId: null, filterReason: null, isAggregation: false, rssContent: "新版本已发布。",
+    });
+    expect(row.errorMessage).toContain(failure === "empty" ? "无有效" : failure.split(" ")[0]);
+    expect(await prisma.item.count()).toBe(1);
+    const feed = () => listFeedItems(resolveFeedFilters({ range: "7d", sort: "score_desc" }), { page: 1, size: 20 });
+    const reportDate = getTodayDailyReportDate(row.createdAt);
+    expect(await listDailyReportCandidates(reportDate)).toHaveLength(0);
+    expect((await feed()).items).toHaveLength(0);
+    await runIngestionWorkflowStagesForTest(options);
+    expect(understandItem).toHaveBeenCalledOnce();
+    expect(await listRecoveryCandidates(new Date(options.now.getTime() + 3600000))).toHaveLength(retryable ? 1 : 0);
+    if (retryable) {
+      const recovered = buildAiProviderMock({
+        analysisFixture: vi.fn().mockResolvedValue({
+          qualityScore: 80, qualityRationale: "有效分析",
+          eventSignature: buildEventSignature({ eventSubject: "团队", eventAction: "发布", eventObject: "新版本" }),
+        }),
+      });
+      await reanalyzeItem(row.id, { aiProvider: recovered });
+      expect(recovered.understandItem).toHaveBeenCalledOnce();
+      expect((await feed()).items).toHaveLength(1);
+      expect(await listDailyReportCandidates(reportDate)).toHaveLength(1);
+      expect(await prisma.item.findUniqueOrThrow({ where: { id: row.id } })).toMatchObject({
+        status: "processed", errorMessage: null, nextProcessingRetryAt: null, processingAttemptCount: 0,
+      });
+    } else {
+      await expect(reanalyzeItem(row.id, { aiProvider: options.aiProvider })).rejects.toThrow(failure.split(" ")[0]);
+      expect(understandItem).toHaveBeenCalledOnce();
+    }
+  });
+
+  it("keeps the original and diagnostics when article fetch and ai enrichment fail", async () => {
     const parser = {
       parseURL: vi.fn().mockResolvedValue({
         items: [
@@ -2518,9 +2578,11 @@ describe("ingestion workflow stages", () => {
     expect(result.errorSummary).toContain("Upstream ai timeout");
 
     const storedItem = await prisma.item.findFirstOrThrow();
-    expect(storedItem.status).toBe("processed");
+    expect(storedItem.status).toBe("failed");
     expect(storedItem.translatedTitle).toBeNull();
-    expect(storedItem.summaryText).toBe("RSS fallback summary");
+    expect(storedItem.rssExcerpt).toBe("RSS fallback summary");
+    expect(storedItem.summaryText).toBeNull();
+    expect(storedItem.clusterId).toBeNull();
     expect(storedItem.moderationStatus).toBe("allowed");
     expect(storedItem.qualityScore).toBe(50);
     expect(storedItem.qualityRationale).toBe("AI analysis unavailable");
