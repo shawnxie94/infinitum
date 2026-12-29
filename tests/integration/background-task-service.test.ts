@@ -1,6 +1,14 @@
+import { type Prisma, PrismaClient } from "@prisma/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import {
+  ITEM_PROCESSING_RECOVERY_BASE_DELAY_MS,
+  ITEM_PROCESSING_RECOVERY_BATCH_SIZE,
+  ITEM_PROCESSING_RECOVERY_MAX_ATTEMPTS,
+} from "@/config/constants";
 import { prisma } from "@/lib/db";
+import { enqueueItemProcessingRecoveryTask, listRecoveryCandidates } from "@/lib/items/processing-recovery";
+import { createTaskRun } from "@/lib/tasks/repository";
 import {
   claimNextQueuedTaskRun,
   ensureDefaultDailyReportSchedule,
@@ -1615,6 +1623,119 @@ describe("background task persistence", () => {
 
     const updated = await prisma.backgroundTaskRun.findUniqueOrThrow({ where: { id: taskRun.id } });
     expect(updated.cancelRequestedAt).toBeNull();
+  });
+
+  describe("item processing recovery queue", () => {
+    const manual = { kind: "item_processing_recovery", triggerType: "manual", label: "补偿" } as const;
+    const active: Prisma.BackgroundTaskRunWhereInput = { kind: manual.kind, status: { in: ["queued", "running"] } };
+
+    async function makeItem(now: Date) {
+      const source = await prisma.source.create({
+        data: { name: "RSS", rssUrl: "https://example.org/rss", siteUrl: "https://example.org" },
+      });
+      return {
+        sourceId: source.id,
+        originalTitle: "historical item",
+        originalUrl: source.siteUrl,
+        canonicalUrl: source.siteUrl,
+        urlHash: "historical",
+        publishedAt: now,
+        updatedAt: now,
+        status: "processed",
+        analysisStatus: "failed",
+        nextProcessingRetryAt: now,
+      } as const;
+    }
+
+    it("checks due items without RSS input and skips intervening watchdog scans", async () => {
+      const now = new Date("2026-05-10T10:00:00Z");
+      const due = new Date(now.getTime() + ITEM_PROCESSING_RECOVERY_BASE_DELAY_MS / 3);
+      await prisma.item.create({ data: { ...await makeItem(now), nextProcessingRetryAt: due } });
+      const scans = vi.spyOn(prisma.item, "findMany");
+      try {
+        await runWorkerWatchdogTick(now);
+        await runWorkerWatchdogTick(new Date(due.getTime() - 1));
+        expect(scans).toHaveBeenCalledTimes(1);
+        expect(await prisma.backgroundTaskRun.count({ where: active })).toBe(0);
+        await runWorkerWatchdogTick(due);
+        expect(scans).toHaveBeenCalledTimes(2);
+        expect(await prisma.backgroundTaskRun.findFirst({ where: active })).toMatchObject({
+          status: "queued", triggerType: "scheduled",
+        });
+        expect(await prisma.fetchRun.count()).toBe(0);
+      } finally {
+        scans.mockRestore();
+      }
+    });
+
+    it.each([false, true])("serializes manual and automatic SQLite writers (force=%s) through cancellation", async (force) => {
+      const now = new Date("2026-05-11T10:00:00Z");
+      if (!force) await prisma.item.create({ data: await makeItem(now) });
+      const other = new PrismaClient({ datasourceUrl: process.env.DATABASE_URL });
+      try {
+        await other.$connect();
+        const runs = await Promise.all([
+          createTaskRun(manual, other),
+          enqueueItemProcessingRecoveryTask({ triggerType: "scheduled", force, now }),
+        ]);
+        expect(runs.filter(Boolean)).toHaveLength(1);
+        expect(await other.backgroundTaskRun.count({ where: active })).toBe(1);
+        const claimed = await claimNextQueuedTaskRun();
+        await requestTaskRunCancellation(claimed!.id);
+        await expect(enqueueItemProcessingRecoveryTask({ force: true })).resolves.toBeNull();
+        await expect(enqueueTaskRun(manual)).rejects.toThrow("已在排队或运行中");
+        expect(await other.backgroundTaskRun.count({ where: active })).toBe(1);
+        await updateTaskRun(claimed!.id, { status: "cancelled" });
+        await expect(enqueueTaskRun(manual)).resolves.toMatchObject({ status: "queued" });
+      } finally {
+        await other.$disconnect();
+      }
+    });
+
+    it("bounds lock retries, reports manual contention and immediately retries a failed due scan", async () => {
+      const now = new Date("2026-05-12T10:00:00Z");
+      const input = { now, triggerType: "scheduled" } as const;
+      await prisma.item.create({ data: await makeItem(now) });
+      const writer = new PrismaClient({ datasourceUrl: process.env.DATABASE_URL });
+      const [previous] = await prisma.$queryRaw<{ timeout: bigint }[]>`PRAGMA busy_timeout`;
+      const transactions = vi.spyOn(prisma, "$transaction");
+      try {
+        await prisma.$queryRaw`PRAGMA busy_timeout = 1`;
+        await writer.$transaction(async () => {
+          await expect(enqueueItemProcessingRecoveryTask(input)).resolves.toBeNull();
+          expect(transactions).toHaveBeenCalledTimes(3);
+          await expect(enqueueItemProcessingRecoveryTask({ force: true })).rejects.toThrow("数据库繁忙");
+          expect(transactions).toHaveBeenCalledTimes(6);
+        });
+        await expect(enqueueItemProcessingRecoveryTask(input)).resolves.toMatchObject({ status: "queued" });
+        expect(await writer.backgroundTaskRun.count({ where: active })).toBe(1);
+      } finally {
+        transactions.mockRestore();
+        await prisma.$queryRawUnsafe(`PRAGMA busy_timeout = ${Number(previous.timeout)}`);
+        await writer.$disconnect();
+      }
+    });
+
+    it("caps the batch after excluding filtered, exhausted and already split items", async () => {
+      const now = new Date("2026-05-13T10:00:00Z");
+      const item = await makeItem(now);
+      const parent = await prisma.item.create({ data: { ...item, isAggregation: true } });
+      const child = await prisma.item.create({ data: { ...item, urlHash: "child", parentItemId: parent.id } });
+      await prisma.aggregationSplitLink.create({
+        data: { parentItemId: parent.id, childItemId: child.id, eventIndex: 0, fingerprint: "child", oneLiner: "child" },
+      });
+      await prisma.item.createMany({ data: [
+        { ...item, urlHash: "hidden", moderationStatus: "filtered" },
+        { ...item, urlHash: "exhausted", processingAttemptCount: ITEM_PROCESSING_RECOVERY_MAX_ATTEMPTS },
+      ] });
+      expect(await listRecoveryCandidates(now)).toEqual([]);
+      await prisma.item.createMany({
+        data: Array.from({ length: ITEM_PROCESSING_RECOVERY_BATCH_SIZE + 1 }, (_, index) => ({
+          ...item, urlHash: String(index),
+        })),
+      });
+      expect(await listRecoveryCandidates(now)).toHaveLength(ITEM_PROCESSING_RECOVERY_BATCH_SIZE);
+    });
   });
 
   it("reclaims crash leftovers and refreshes heartbeat during watchdog tick", async () => {

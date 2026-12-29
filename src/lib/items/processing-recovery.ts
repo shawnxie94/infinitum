@@ -1,4 +1,5 @@
 import {
+  ITEM_PROCESSING_RECOVERY_BASE_DELAY_MS,
   ITEM_PROCESSING_RECOVERY_BATCH_SIZE,
   ITEM_PROCESSING_RECOVERY_LOOKBACK_MS,
   ITEM_PROCESSING_RECOVERY_MAX_ATTEMPTS,
@@ -9,7 +10,8 @@ import {
   classifyItemProcessingRecoveryReasons,
   type ItemProcessingRecoveryReason,
 } from "@/lib/items/processing-state";
-import { enqueueTaskRun } from "@/lib/tasks/service";
+import { RecoveryQueueBusyError } from "@/lib/tasks/repository";
+import { enqueueRecoveryTaskRunIfIdle } from "@/lib/tasks/service";
 
 export type RecoveryCandidate = {
   id: string;
@@ -138,37 +140,47 @@ export async function listRecoveryCandidates(now: Date): Promise<RecoveryCandida
     .slice(0, ITEM_PROCESSING_RECOVERY_BATCH_SIZE);
 }
 
-/**
- * Enqueue recovery only when explicitly needed.
- * Prefer calling with force=true after ingestion already observed recoverable failures,
- * so we do not scan candidates on every worker loop tick.
- */
-export async function enqueueItemProcessingRecoveryTask(input?: {
+type RecoveryRequest = {
   triggerType?: "scheduled" | "manual" | "admin_action";
   force?: boolean;
   now?: Date;
-}) {
-  const activeTaskCount = await prisma.backgroundTaskRun.count({
-    where: {
-      kind: "item_processing_recovery",
-      status: { in: ["queued", "running"] },
-    },
-  });
+};
 
-  if (activeTaskCount > 0) {
-    return null;
+async function enqueueRecovery({ triggerType = "manual", force, now = new Date() }: RecoveryRequest) {
+  if (!force && (await listRecoveryCandidates(now)).length === 0) return null;
+  return enqueueRecoveryTaskRunIfIdle(triggerType);
+}
+
+const DUE_RECOVERY_INTERVAL_MS = ITEM_PROCESSING_RECOVERY_BASE_DELAY_MS / 3;
+let lastCheckAt: number | undefined;
+let inFlight: ReturnType<typeof enqueueRecovery> | undefined;
+
+// Only automatic due scans share the throttle. Force skips candidate selection,
+// never the database check for an existing queued or running task.
+export function enqueueItemProcessingRecoveryTask(input: RecoveryRequest = {}) {
+  if (input.triggerType !== "scheduled") return enqueueRecovery(input);
+  if (input.force) return enqueueRecovery(input).catch(handleQueueContention);
+  if (inFlight) return inFlight;
+
+  const now = input.now ?? new Date();
+  const timestamp = now.getTime();
+  if (lastCheckAt !== undefined && timestamp >= lastCheckAt && timestamp - lastCheckAt < DUE_RECOVERY_INTERVAL_MS) {
+    return Promise.resolve(null);
   }
 
-  if (!input?.force) {
-    const candidates = await listRecoveryCandidates(input?.now ?? new Date());
-    if (candidates.length === 0) {
-      return null;
-    }
-  }
+  inFlight = enqueueRecovery({ ...input, now })
+    .then((run) => {
+      lastCheckAt = timestamp;
+      return run;
+    })
+    .catch(handleQueueContention)
+    .finally(() => {
+      inFlight = undefined;
+    });
+  return inFlight;
+}
 
-  return enqueueTaskRun({
-    kind: "item_processing_recovery",
-    triggerType: input?.triggerType ?? "manual",
-    label: "抓取失败补偿",
-  });
+function handleQueueContention(error: unknown) {
+  if (error instanceof RecoveryQueueBusyError) return null;
+  throw error;
 }

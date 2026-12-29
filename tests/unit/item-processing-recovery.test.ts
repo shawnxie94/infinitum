@@ -1,6 +1,8 @@
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
+import { prisma } from "@/lib/db";
+import { enqueueItemProcessingRecoveryTask } from "@/lib/items/processing-recovery";
 import {
   classifyItemProcessingRecoveryReasons,
   computeItemProcessingRetryAt,
@@ -113,6 +115,23 @@ describe("item processing recovery state", () => {
   it("uses a 30-item batch with at most 3 continuation rounds", () => {
     expect(ITEM_PROCESSING_RECOVERY_BATCH_SIZE).toBe(30);
     expect(ITEM_PROCESSING_RECOVERY_MAX_ROUNDS).toBe(3);
+  });
+
+  it("shares an automatic scan, releases on error and only throttles after success", async () => {
+    const input = { triggerType: "scheduled", now: new Date("2026-05-10T00:00:00Z") } as const;
+    const scan = vi.spyOn(prisma.item, "findMany").mockRejectedValueOnce(new Error("scan failed")).mockResolvedValue([]);
+    try {
+      const first = enqueueItemProcessingRecoveryTask(input);
+      expect(enqueueItemProcessingRecoveryTask(input)).toBe(first);
+      await expect(first).rejects.toThrow("scan failed");
+      await expect(enqueueItemProcessingRecoveryTask(input)).resolves.toBeNull();
+      await expect(enqueueItemProcessingRecoveryTask(input)).resolves.toBeNull();
+      expect(scan).toHaveBeenCalledTimes(2);
+      await enqueueItemProcessingRecoveryTask({ ...input, triggerType: "manual" });
+      expect(scan).toHaveBeenCalledTimes(3);
+    } finally {
+      scan.mockRestore();
+    }
   });
 
   it("computes exponential retry backoff with a cap", () => {

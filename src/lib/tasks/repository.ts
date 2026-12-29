@@ -1,3 +1,5 @@
+import { setTimeout as delay } from "node:timers/promises";
+
 import { prisma } from "@/lib/db";
 import {
   computeNextRunAt,
@@ -111,16 +113,42 @@ export async function upsertDefaultItemCleanupSchedule() {
   });
 }
 
-export async function createTaskRun(input: EnqueueTaskRunInput) {
-  return prisma.backgroundTaskRun.create({
-    data: {
-      kind: input.kind,
-      triggerType: input.triggerType,
-      status: "queued",
-      label: input.label,
-      entityId: input.entityId ?? null,
-    },
-  });
+export class RecoveryQueueBusyError extends Error {
+  constructor(cause: unknown) {
+    super("数据库繁忙，抓取失败补偿暂未确认入队，请稍后重试。", { cause });
+  }
+}
+
+export async function createTaskRun(input: EnqueueTaskRunInput, db = prisma) {
+  const data = {
+    kind: input.kind,
+    triggerType: input.triggerType,
+    status: "queued" as const,
+    label: input.label,
+    entityId: input.entityId ?? null,
+  };
+  if (input.kind !== "item_processing_recovery") {
+    return db.backgroundTaskRun.create({ data });
+  }
+
+  // Prisma SQLite starts interactive transactions with BEGIN IMMEDIATE.
+  // Acquire the writer lock before checking, including across app/worker connections.
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await db.$transaction(async (tx) => {
+        const active = await tx.backgroundTaskRun.findFirst({
+          where: { kind: data.kind, status: { in: ["queued", "running"] } },
+          select: { id: true },
+        });
+        return active ? null : tx.backgroundTaskRun.create({ data });
+      });
+    } catch (error) {
+      const code = (error as { code?: string } | null)?.code;
+      if (code !== "P1008" && code !== "P2034") throw error;
+      if (attempt >= 3) throw new RecoveryQueueBusyError(error);
+      await delay(10 * attempt);
+    }
+  }
 }
 
 export async function createScheduledTaskRunIfDue(input: {

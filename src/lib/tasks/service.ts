@@ -183,7 +183,17 @@ export async function markScheduledTaskRunFinished(
 }
 
 export async function enqueueTaskRun(input: EnqueueTaskRunInput) {
-  return createTaskRun(input);
+  const run = await createTaskRun(input);
+  if (!run) throw new Error("抓取失败补偿已在排队或运行中。");
+  return run;
+}
+
+export function enqueueRecoveryTaskRunIfIdle(triggerType: EnqueueTaskRunInput["triggerType"]) {
+  return createTaskRun({
+    kind: "item_processing_recovery",
+    triggerType,
+    label: "抓取失败补偿",
+  });
 }
 
 export async function enqueueScheduledTaskRunIfDue(input: Parameters<typeof createScheduledTaskRunIfDue>[0]) {
