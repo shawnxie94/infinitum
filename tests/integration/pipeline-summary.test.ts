@@ -1,4 +1,9 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { PrismaClient } from "@prisma/client";
+import * as database from "@/lib/db";
 import { prisma } from "@/lib/db";
 import { getPipelineSummaryForService as summary } from "@/lib/service-access/queries";
 
@@ -43,6 +48,29 @@ describe("pipeline summary", () => {
     { start: "2024-02-03", end: "2024-02-03" },
   ])("rejects invalid or incomplete windows %j", async (args) => {
     await expect(summary(args)).rejects.toMatchObject({ status: 400 });
+  });
+
+  it.each(["none", "day"] as const)("runs %s entirely as SELECTs on a query-only connection", async (groupBy) => {
+    const reader = new PrismaClient({
+      datasourceUrl: `${process.env.DATABASE_URL}?connection_limit=1`,
+      log: [{ emit: "event", level: "query" }],
+    });
+    const queries: string[] = [];
+    const connection = vi.spyOn(database, "prisma", "get").mockReturnValue(reader);
+    try {
+      await reader.$executeRawUnsafe("PRAGMA query_only=ON");
+      expect(await reader.$queryRawUnsafe("PRAGMA query_only")).toEqual([{ query_only: BigInt(1) }]);
+      reader.$on("query", ({ query }) => queries.push(query));
+      const result = await summary({ ...input, groupBy });
+      expect(result.asOf).toBe(now.toISOString());
+      expect(result.snapshot.asOf).toBe(result.asOf);
+      expect(result.buckets).toHaveLength(groupBy === "day" ? 3 : 0);
+      expect(queries.some((sql) => sql.includes("ingestion_backlog"))).toBe(true);
+      expect(queries.filter((sql) => !/^\s*SELECT\b/i.test(sql))).toEqual([]);
+    } finally {
+      connection.mockRestore();
+      await reader.$disconnect();
+    }
   });
 
   it("includes yesterday and all 31 complete days, with no snapshot in empty buckets", async () => {
@@ -155,6 +183,8 @@ describe("pipeline summary", () => {
       publishedAt: now, status: "processed", summaryStatus: "failed", updatedAt: now } as const;
     await prisma.item.createMany({ data: [
       ...Array.from({ length: 501 }, (_, i) => ({ ...item, urlHash: String(i) })),
+      { ...item, urlHash: "due", analysisStatus: "failed", nextProcessingRetryAt: now,
+        updatedAt: new Date("2024-01-18T16:00:00Z") },
       { ...item, urlHash: "later", nextProcessingRetryAt: new Date(+now + 1) },
       { ...item, urlHash: "limit", processingAttemptCount: 3 },
       { ...item, urlHash: "stop", status: "failed", errorMessage: "条目理解停止重试：" + secret },
@@ -165,13 +195,69 @@ describe("pipeline summary", () => {
     })) });
     const result = await summary(input);
     expect(result.health.tasks.total).toBe(501);
-    expect(result.snapshot.processingRecovery).toMatchObject({ ready: 501, future: 1, exhausted: 1, stopped: 1,
-      outsideLookback: 1, byReason: { summary_failed: 501 } });
+    expect(result.snapshot.processingRecovery).toEqual({
+      eligibleSince: "2024-01-18T16:00:00.000Z", ready: 502, future: 1, exhausted: 1, stopped: 1,
+      outsideLookback: 1, byReason: { summary_failed: 502, analysis_failed: 1 } });
   });
+
+  it("checks filtered pagination, reason grouping and count plans after ANALYZE", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pipeline-plans-"));
+    const db = new PrismaClient({ datasourceUrl: `file:${join(dir, "plans.db")}?connection_limit=1` });
+    try {
+      const schema = await prisma.$queryRaw<{ sql: string }[]>`
+        SELECT sql FROM sqlite_master WHERE tbl_name='items' AND type IN ('table','index')
+          AND sql IS NOT NULL ORDER BY type DESC`;
+      await db.$executeRawUnsafe("PRAGMA foreign_keys=OFF");
+      for (const { sql } of schema) await db.$executeRawUnsafe(sql);
+      await db.$executeRawUnsafe(`
+        WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<61500)
+        INSERT INTO items(id, sourceId, originalUrl, canonicalUrl, urlHash, originalTitle,
+          publishedAt, status, moderationStatus, moderationReason, updatedAt)
+        SELECT i, 'source', '', '', i, '', i,
+          CASE i%3 WHEN 0 THEN 'new' WHEN 1 THEN 'processed' ELSE 'failed' END,
+          CASE WHEN i%41=0 THEN 'filtered' ELSE 'allowed' END,
+          CASE WHEN i%41=0 THEN 'marketing' END, i FROM seq`);
+      await db.$executeRawUnsafe("ANALYZE");
+      async function explain(query: string) {
+        const rows = await db.$queryRawUnsafe<{ detail: string }[]>(`EXPLAIN QUERY PLAN ${query}`);
+        return rows.map(({ detail }) => detail);
+      }
+      const filtered = "FROM items WHERE moderationStatus='filtered'";
+      const recent = `${filtered} AND updatedAt>=60000`;
+      const page = `SELECT id, originalTitle ${filtered} ORDER BY updatedAt DESC, id DESC LIMIT 20 OFFSET 20`;
+      const group = `SELECT moderationReason, COUNT(*) ${recent} GROUP BY moderationReason`;
+      const count = `SELECT COUNT(*) ${recent}`;
+      const index = "items_moderationStatus_updatedAt_idx";
+      expect(await explain(page)).toEqual([
+        `SEARCH items USING INDEX ${index} (moderationStatus=?)`,
+        "USE TEMP B-TREE FOR LAST TERM OF ORDER BY",
+      ]);
+      expect(await explain(group)).toEqual([
+        `SEARCH items USING INDEX ${index} (moderationStatus=? AND updatedAt>?)`,
+        "USE TEMP B-TREE FOR GROUP BY",
+      ]);
+      expect(await explain(count)).toEqual([
+        `SEARCH items USING COVERING INDEX ${index} (moderationStatus=? AND updatedAt>?)`,
+      ]);
+
+      await db.$executeRawUnsafe(`DROP INDEX ${index}`);
+      await db.$executeRawUnsafe("ANALYZE");
+      // Reconnect so Prisma cannot reuse EXPLAIN statements prepared before DROP INDEX.
+      await db.$disconnect();
+      const fallback = "SEARCH items USING INDEX items_moderationStatus_publishedAt_idx (moderationStatus=?)";
+      expect(await explain(page)).toEqual([fallback, "USE TEMP B-TREE FOR ORDER BY"]);
+      expect(await explain(group)).toEqual([fallback, "USE TEMP B-TREE FOR GROUP BY"]);
+      expect(await explain(count)).toEqual([
+        "SEARCH items USING COVERING INDEX items_status_moderationStatus_updatedAt_idx (ANY(status) AND moderationStatus=? AND updatedAt>?)",
+      ]);
+    } finally {
+      await db.$disconnect();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 15000);
 
   it.each([
     ["background_task_runs", "startedAt >= 1 AND startedAt < 2", "background_task_runs_startedAt_idx"],
-    ["items", "moderationStatus='filtered' AND updatedAt>=1", "items_moderationStatus_updatedAt_idx"],
     ["items", "isAggregation=1 AND aggregationParseStatus IN ('detected','failed','parsed') AND updatedAt>=1", "items_aggregationParseStatus_updatedAt_idx"],
     ["cluster_decisions", "kind='cluster_pair' AND createdAt>=1 AND createdAt<2", "cluster_decisions_kind_createdAt_idx"],
   ])("uses the expected index for %s %s", async (table, where, index) => {

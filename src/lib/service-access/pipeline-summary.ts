@@ -438,7 +438,8 @@ async function snapshot(db: Db, now: Date) {
 
 export async function readPipelineSummary(input: Range) {
   const periods = await readPeriods(prisma, input);
-  const current = await prisma.$transaction((db) => snapshot(db, new Date()), { timeout: 30_000 });
+  // Prisma SQLite transactions use BEGIN IMMEDIATE, even for read-only work.
+  const current = await snapshot(prisma, new Date());
   return {
     schemaVersion: 1, start: input.start, end: input.end, dayCount: input.dayCount, timezone: DAILY_REPORT_TIMEZONE,
     rangeStart: input.rangeStart.toISOString(), rangeEndExclusive: input.rangeEndExclusive.toISOString(),
