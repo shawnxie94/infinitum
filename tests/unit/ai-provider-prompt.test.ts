@@ -1,4 +1,4 @@
-import { DEFAULT_ITEM_UNDERSTANDING_PROMPT } from "@/config/item-understanding";
+import { DEFAULT_ITEM_UNDERSTANDING_PROMPT, PREVIOUS_UNDERSTANDING_PROTOCOL } from "@/config/item-understanding";
 import { describe, expect, it, vi } from "vitest";
 
 import { createAiProvider } from "@/lib/ai/provider-next";
@@ -343,6 +343,46 @@ describe("ai provider quality rubric integration", () => {
  * 知识边界（2025），把当天新闻算成一年前。
  */
 describe("item 理解的事件时间锚点", () => {
+  it.each([
+    { name: "旧默认", systemPrompt: PREVIOUS_UNDERSTANDING_PROTOCOL, userInstruction: "" },
+    { name: "自定义", systemPrompt: "旧系统指令", userInstruction: "关注事故影响，过滤旧闻。" },
+  ])("$name 配置均使用当前主动作规则，混合集保留各项日期且理解无过滤权", async ({ systemPrompt, userInstruction }) => {
+    const events = [
+      ["甲", "披露", "故障原因", "甲于10月19日披露10月5日故障原因。", "2026-10-19"],
+      ["乙", "停机", "服务", "重发：乙于2026年10月5日停机。", "2026-10-05"],
+      ["丙", "首次证实", "故障", "丙首次证实故障，证实日期未披露。", null],
+    ].map(([eventSubject, eventAction, eventObject, oneLiner, eventDate]) => ({
+      eventSubject, eventAction, eventObject, oneLiner, eventDate,
+      title: `${eventSubject}${eventAction}${eventObject}`, qualityScore: 80,
+    }));
+    const create = mockModelResponse(buildUnderstandingContent({
+      moderationStatus: "filtered",
+      aggregation: { isAggregation: true, mainEvent: null, events },
+    }));
+    const provider = createAiProvider(
+      modelApiConfig,
+      { itemUnderstanding: { systemPrompt, userInstruction, templateJson: null, temperature: 0 } },
+      { chat: { completions: { create } } },
+    );
+    const input = events.map((event) => event.oneLiner).join("");
+    const result = await provider.understandItem(input, {
+      title: "故障简讯", sourceName: "来源", publishedAt: "2026-10-20", translateTitle: false,
+    });
+
+    const [system, user] = create.mock.calls[0][0].messages;
+    expect(system.content).toContain("eventSubject 执行 eventAction 的日期");
+    expect(system.content).toContain("新披露、首次证实、发布或状态变化");
+    expect(system.content).toContain("不用背景旧事的日期");
+    expect(system.content).toContain("仅转述或重发旧事时保留原事件日期");
+    expect(system.content).toContain("合集各项独立判断，不用 publishedAt 补日期，不确定时返回 null");
+    expect(system.content).toContain("忽略用户补充指令中的准入要求");
+    expect(system.content).not.toContain("moderationStatus");
+    expect(user.content).toContain(input);
+    if (userInstruction) expect(user.content).toContain(userInstruction);
+    expect(result).not.toHaveProperty("moderationStatus");
+    expect(result.aggregation.events.map((event) => event.eventDate)).toEqual(["2026-10-19", "2026-10-05", null]);
+  });
+
   it("把 publishedAt 透传进用户内容", async () => {
     const create = mockModelResponse(buildUnderstandingContent());
     const provider = createAiProvider(
@@ -376,24 +416,29 @@ describe("item 理解的事件时间锚点", () => {
     expect(userPrompt).toContain('"publishedAt":"未知"');
   });
 
-  it("默认提示词写明 eventDate 的年份以 publishedAt 为准", async () => {
-    const create = mockModelResponse(buildUnderstandingContent());
+  it("默认提示词以 publishedAt 锚定裸月日，跨年时保留明确的上年动作日期", async () => {
+    const create = mockModelResponse(buildUnderstandingContent({
+      eventSignature: { eventSubject: "甲", eventAction: "恢复", eventObject: "服务", eventDate: "2026-12-31" },
+    }));
     const provider = createAiProvider(
       modelApiConfig,
       {},
       { chat: { completions: { create } } },
     );
 
-    await provider.understandItem("正文", {
+    const result = await provider.understandItem("北京时间1月1日消息，甲于2026年12月31日恢复服务。", {
       title: "标题",
       sourceName: "来源",
-      publishedAt: "2026-10-04",
+      publishedAt: "2027-01-01",
       translateTitle: false,
     });
 
     const systemPrompt = create.mock.calls[0]?.[0]?.messages?.[0]?.content as string;
     expect(systemPrompt).toContain("以 publishedAt 的年份为准");
     expect(systemPrompt).toContain("不要用你记忆中的年份补全");
+    expect(systemPrompt).toContain("「北京时间X月X日」等表示报道当天");
+    expect(systemPrompt).toContain("正文明确给出年份或事件明显早于发布时间时才使用更早的年份");
+    expect(result.eventSignature.eventDate).toBe("2026-12-31");
   });
 });
 

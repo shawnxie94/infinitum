@@ -9,6 +9,17 @@ import {
 describe("evaluateStaleContent", () => {
   const now = new Date("2026-10-04T00:00:00.000Z");
 
+  it.each([
+    { contentText: "10月19日披露2026年10月5日故障原因。", eventDate: "2026-10-19", stale: false },
+    { contentText: "重发：2026年10月5日服务发生故障。", eventDate: "2026-10-05", stale: true },
+    { contentText: "首次证实2026年10月5日故障，未说明证实日期。", eventDate: null, stale: false },
+  ])("仅按主动作日期判断时效：$contentText", ({ contentText, eventDate, stale }) => {
+    const publishedAt = new Date("2026-10-20T00:00:00Z");
+    expect(evaluateStaleContent({
+      contentText, eventDate, publishedAt, publishedAtKnown: true, restoredByAdminAt: null, referenceAt: publishedAt,
+    }).stale).toBe(stale);
+  });
+
   it("事件时间早于基准超过阈值且年份有佐证时判为过时内容", () => {
     const result = evaluateStaleContent({
       eventDate: "2026-09-01",
