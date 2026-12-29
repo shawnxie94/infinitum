@@ -13,9 +13,14 @@ export type ItemFilter = (input: {
   signal?: AbortSignal;
 }) => Promise<{ verdict: Verdict; response: string }>;
 
-export class InvalidFilterResponse extends Error {}
+export class InvalidFilterResponse extends Error {
+  constructor(message: string, readonly failure: "invalid_response" | "truncated" | "empty_response" = "invalid_response") {
+    super(message);
+  }
+}
 
 export function parseFilterResponse(response: string) {
+  if (!response.trim()) throw new InvalidFilterResponse("条目初筛响应为空", "empty_response");
   try {
     if (response.length <= 512) return { verdict: verdict.parse(JSON.parse(response)), response };
   } catch {

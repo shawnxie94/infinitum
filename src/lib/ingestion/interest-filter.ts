@@ -5,7 +5,7 @@ import type { ParsedFeedItem } from "./types";
 
 const BODY_LIMIT = 28_000;
 
-type Round = Verdict | { failure: "invalid_response" | "request_failed" | "timeout" };
+type Round = Verdict | { failure: InvalidFilterResponse["failure"] | "request_failed" | "timeout" };
 
 function clean(text?: string | null) {
   return articleEvidence(text).replace(/\s+/g, " ").trim();
@@ -76,16 +76,16 @@ export async function startInterestFilter(input: {
     input.signal?.throwIfAborted();
     try {
       const result = await input.run({ evidence, followUp, signal: input.signal });
-      // A title or a failed extraction cannot prove that the entire article is filler.
-      if (result.verdict.decision === "filter" && result.verdict.reasonCode !== "out_of_scope" &&
-          !followUp && !evidence.body && !evidence.summary) {
+      // A title alone cannot establish what the entire article covers.
+      if (result.verdict.decision === "filter" &&
+          !followUp && ![evidence.body, evidence.summary].some((text) => text && text !== evidence.title)) {
         throw new InvalidFilterResponse("缺少主体证据");
       }
       rounds.push(result.verdict);
       return result;
     } catch (error) {
       input.signal?.throwIfAborted();
-      rounds.push({ failure: error instanceof InvalidFilterResponse ? "invalid_response"
+      rounds.push({ failure: error instanceof InvalidFilterResponse ? error.failure
         : error instanceof Error && /timeout|timed out/i.test(error.name + error.message) ? "timeout" : "request_failed" });
     }
   }

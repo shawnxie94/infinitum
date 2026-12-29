@@ -8,9 +8,10 @@ import {
 } from "@/config/prompts";
 import type { ConfigurablePromptType } from "@/lib/settings/types";
 
-export const DEFAULT_ITEM_FILTER_USER_PROMPT_TEMPLATE = `只判断内容是否涉及软件开发、开源项目、开发工具、基础设施、网络安全、AI 模型与应用、芯片或计算硬件。
-相关的项目、研究、评测、工程实践、故障复盘和技术观点均保留。产品、公司、财报或政策涉及这些领域的技术、成本、开发者生态或用户权益时也保留。
-仅出现技术词汇不足以判定相关。合集有一项相关就保留，只有全部内容明确无关才按领域过滤，信息不足时返回不确定。`;
+export const DEFAULT_ITEM_FILTER_MAX_TOKENS = 512;
+export const DEFAULT_ITEM_FILTER_USER_PROMPT_TEMPLATE = `关注软件开发与工具、开源、基础设施、网络安全、AI、芯片、计算硬件，以及有具体用途的软件应用与数字外设。
+保留相关研究、实践、评测、观点及成本、开发者生态或用户权益信息。普通商品的上市、售价或性能参数本身不算相关。
+合集有一项相关就保留，只有全部内容明确无关才按领域过滤，信息不足时返回不确定。`;
 
 export const PROMPT_TYPE_OPTIONS: Array<{
   value: ConfigurablePromptType;
@@ -78,7 +79,7 @@ export function getDefaultPromptSampling(type: ConfigurablePromptType): {
 } {
   switch (type) {
     case "item_filter":
-      return { temperature: 0, maxTokens: 128, topP: null };
+      return { temperature: 0, maxTokens: DEFAULT_ITEM_FILTER_MAX_TOKENS, topP: null };
     case "item_understanding":
       return {
         temperature: 0,

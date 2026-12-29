@@ -62,20 +62,25 @@ describe("admin settings service", () => {
     await prisma.eventBriefingConfig.deleteMany();
   });
 
-  it("opts into interest filtering only with an enabled default instruction and resolves its own model", async () => {
+  it.each([
+    ["自定义", "关注技术", null],
+    ["旧预填", `只判断内容是否涉及软件开发、开源项目、开发工具、基础设施、网络安全、AI 模型与应用、芯片或计算硬件。
+相关的项目、研究、评测、工程实践、故障复盘和技术观点均保留。产品、公司、财报或政策涉及这些领域的技术、成本、开发者生态或用户权益时也保留。
+仅出现技术词汇不足以判定相关。合集有一项相关就保留，只有全部内容明确无关才按领域过滤，信息不足时返回不确定。`, 128],
+  ] as const)("只在启用默认配置时使用原有%s初筛范围和模型", async (_, userPrompt, maxTokens) => {
     expect((await getIngestionRuntimeConfig()).selectedPromptConfigs?.itemFilter).toBeUndefined();
     const model = await createModelApiConfig({
       type: "chat", name: "初筛模型", baseUrl: "https://model.invalid/v1", apiKey: "offline", modelName: "screen",
       isEnabled: true, isDefault: false, dimensions: null, batchSize: null, timeoutMs: null, ingestionItemConcurrency: 2,
     });
     const input = {
-      type: "item_filter" as const, name: "初筛", userPrompt: "关注技术", modelApiConfigId: model.id,
+      type: "item_filter" as const, name: "初筛", userPrompt, maxTokens, modelApiConfigId: model.id,
       isDefault: true, isEnabled: true,
     };
     await expect(createPromptConfig({ ...input, userPrompt: " " })).rejects.toThrow("关注范围");
     const created = await createPromptConfig(input);
     expect((await getIngestionRuntimeConfig()).selectedPromptConfigs?.itemFilter).toMatchObject({
-      userPrompt: "关注技术", modelApi: { model: "screen" },
+      userPrompt, maxTokens, modelApi: { model: "screen" },
     });
     await settingsService.updatePromptConfig(created.id, { ...input, isEnabled: false });
     expect((await getAdminSettings()).promptConfigs.find((row) => row.id === created.id)).toMatchObject({

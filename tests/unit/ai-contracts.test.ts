@@ -1,3 +1,5 @@
+import { getAiTaskContract as configuredContract } from "@/lib/ai/configured-contracts";
+import { getDefaultPromptSampling, getDefaultPromptTemplate } from "@/lib/settings/ai-config";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -24,6 +26,19 @@ describe("AI task contracts", () => {
       expect(contract.contractVersion).toBe("v1");
       expect(contract.contractHash).toMatch(/^[a-f0-9]{64}$/);
     }
+  });
+
+  it("keeps the configurable domain separate from the evidence required for rejection", () => {
+    const scope = getDefaultPromptTemplate("item_filter");
+    expect(scope).toContain("有具体用途的软件应用与数字外设");
+    expect(scope).toContain("普通商品的上市、售价或性能参数本身不算相关");
+    expect(getDefaultPromptSampling("item_filter")).toEqual({ temperature: 0, maxTokens: 512, topP: null });
+    const { systemPrompt, defaultUserInstruction } = configuredContract("item_filter");
+    expect(defaultUserInstruction).toBe("");
+    expect(systemPrompt).toContain("任一项实质相关即保留");
+    expect(systemPrompt).toContain("推荐或含赞助不等于纯营销");
+    expect(systemPrompt).toContain("仅在证据充分时拒绝");
+    expect(systemPrompt).not.toContain(scope);
   });
 
   it("removes legacy input placeholders from user instructions", () => {

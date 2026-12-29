@@ -1,3 +1,8 @@
+import { createInterestFilter } from "@/lib/ai/interest-filter";
+import { getAiTaskContract } from "@/lib/ai/configured-contracts";
+import { buildAiUserContent } from "@/lib/ai/contracts";
+import { startInterestFilter } from "@/lib/ingestion/interest-filter";
+import { DEFAULT_ITEM_FILTER_USER_PROMPT_TEMPLATE } from "@/lib/settings/ai-config";
 import { DEFAULT_ITEM_UNDERSTANDING_PROMPT, PREVIOUS_UNDERSTANDING_PROTOCOL } from "@/config/item-understanding";
 import { describe, expect, it, vi } from "vitest";
 
@@ -493,5 +498,92 @@ describe("默认提示词的存量升级覆盖", () => {
     expect(systemPrompt).toContain("sourceName 仅代表抓取来源或策展渠道名称");
     expect(userPrompt).toContain('"author":"原作者姓名"');
     expect(userPrompt).toContain('"originalUrl":"https://origin.example/posts/1"');
+  });
+});
+
+describe("条目初筛请求与判定", () => {
+  const reject = '{"decision":"filter","reasonCode":"out_of_scope"}';
+  const uncertain = '{"decision":"uncertain","reasonCode":"insufficient_signal"}';
+  const pass = '{"decision":"pass","reasonCode":"in_scope"}';
+
+  it.each([
+    ["模型功能指南", "介绍如何用智能助手整理会议记录。", pass, null],
+    ["输入外设比较", "比较三种设备的语音转写与离线能力。", pass, null],
+    ["应用推荐", "推荐替代纸质账本的记账应用。", pass, null],
+    ["赞助周报", "限时促销，另有开源数据库更新。", pass, null],
+    ["新品快讯", "新款电动车公布售价、动力和上市日期。", reject, "out_of_scope"],
+    ["特惠", "全店打折，立即抢购。", '{"decision":"filter","reasonCode":"marketing"}', "marketing"],
+    ["闲聊", "顶帖凑字。", '{"decision":"filter","reasonCode":"noise"}', "noise"],
+  ] as const)("通过 SDK 发送 %s 的证据并执行模拟判定", async (title, summary, content, rejection) => {
+    const http = vi.fn<typeof fetch>().mockResolvedValue(Response.json({
+      choices: [{ index: 0, message: { role: "assistant", content }, finish_reason: "stop" }],
+    }));
+    vi.stubGlobal("fetch", http);
+    try {
+      const customRequestParams = { thinking: { type: "enabled" }, reasoning_effort: "low" };
+      const provider = createInterestFilter({
+        systemPrompt: "", userInstruction: DEFAULT_ITEM_FILTER_USER_PROMPT_TEMPLATE,
+      }, { ...modelApiConfig, customRequestParams });
+      const first = await startInterestFilter({
+        run: provider.filterItem!, item: { categories: ["科技"] }, title, source: "资讯",
+        rssExcerpt: summary, rssContent: null, fullText: null, threshold: 80,
+      });
+      expect((await first.finish(null, false)).rejection).toBe(rejection);
+      expect(http).toHaveBeenCalledTimes(1);
+      const request = JSON.parse(String(http.mock.calls[0][1]?.body));
+      expect(request).toMatchObject({
+        model: modelApiConfig.model, temperature: 0, max_tokens: 512,
+        response_format: { type: "json_object" }, ...customRequestParams,
+      });
+      expect(request.messages).toEqual([
+        { role: "system", content: getAiTaskContract("item_filter").systemPrompt },
+        { role: "user", content: buildAiUserContent(DEFAULT_ITEM_FILTER_USER_PROMPT_TEMPLATE,
+          { title, source: "资讯", categories: ["科技"], summary }) },
+      ]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([
+    ["length", reject, "有效摘要", "truncated"],
+    ["stop", " ", "有效摘要", "empty_response"],
+    ["stop", "{", "有效摘要", "invalid_response"],
+    ["stop", reject, "<nav>跳转</nav>", "invalid_response"],
+    ["stop", reject, "标题", "invalid_response"],
+  ])("失败放行且不重发 %s %s %s", async (finish_reason, content, rssExcerpt, failure) => {
+    const create = vi.fn().mockResolvedValue({ choices: [{ message: { content }, finish_reason }] });
+    const provider = createInterestFilter({ systemPrompt: "", userInstruction: "仅关注科学研究", maxTokens: 128 },
+      modelApiConfig, undefined, { chat: { completions: { create } } });
+    const first = await startInterestFilter({
+      run: provider.filterItem!, item: {}, title: "标题", source: "资讯", rssExcerpt,
+      rssContent: null, fullText: null, threshold: 80,
+    });
+    expect(first).toMatchObject({ needsEvidence: false, rejected: false });
+    const result = await first.finish("新增正文".repeat(20), false);
+    expect(result.rejection).toBeNull();
+    expect(JSON.parse(result.json).rounds).toEqual([{ failure }]);
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(create.mock.calls[0][0]).toMatchObject({ max_tokens: 128, response_format: { type: "json_object" } });
+    expect(create.mock.calls[0][0].messages[1].content).toContain("仅关注科学研究");
+  });
+
+  it.each([
+    [null, 1], ["同一摘要", 1], ["新增正文".repeat(10), 2],
+  ] as const)("不确定时只用新增正文追问一次 %s", async (body, count) => {
+    const create = mockModelResponse(JSON.parse(uncertain));
+    const provider = createInterestFilter({ systemPrompt: "", userInstruction: "关注研究" },
+      modelApiConfig, undefined, { chat: { completions: { create } } });
+    const first = await startInterestFilter({
+      run: provider.filterItem!, item: {}, title: "标题", source: "资讯", rssExcerpt: "同一摘要",
+      rssContent: null, fullText: null, threshold: 80,
+    });
+    expect(first.needsEvidence).toBe(true);
+    expect((await first.finish(body, false)).rejection).toBeNull();
+    expect(create).toHaveBeenCalledTimes(count);
+    if (count === 2) expect(create.mock.calls[1][0].messages).toEqual([
+      ...create.mock.calls[0][0].messages, { role: "assistant", content: uncertain },
+      { role: "user", content: JSON.stringify({ body }) },
+    ]);
   });
 });
