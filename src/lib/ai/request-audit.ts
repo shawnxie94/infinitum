@@ -364,7 +364,10 @@ export function createRequestAudit(
     async settle(context: TransportAttemptContext, outcome: TransportAttemptOutcome) {
       const now = new Date();
       try {
-        const { text, truncated } = outcome.rawText !== undefined
+        // The filter stores only validated codes on the item. Malformed
+        // responses and transport errors may echo untrusted article text.
+        const codesOnly = context.usageKey === "item_filter";
+        const { text, truncated } = !codesOnly && outcome.rawText !== undefined
           ? redact(outcome.rawText)
           : { text: null, truncated: false };
         await prisma.aiRequestReceipt.update({
@@ -373,7 +376,7 @@ export function createRequestAudit(
             status: outcome.status,
             finishReason: outcome.finishReason ?? null,
             errorKind: outcome.errorName ?? null,
-            errorMessage: outcome.errorMessage ? redact(outcome.errorMessage).text : null,
+            errorMessage: !codesOnly && outcome.errorMessage ? redact(outcome.errorMessage).text : null,
             ...(text !== null ? { responseRaw: text, responseTruncated: truncated } : {}),
             responseExpiresAt: text !== null ? new Date(now.getTime() + AI_RAW_RETENTION_DAYS * 86_400_000) : null,
             ...(outcome.usage

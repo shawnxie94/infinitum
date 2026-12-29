@@ -2,7 +2,7 @@ import type {
   AdminModelApiConfig,
   AdminModelApiConfigDetail,
   AdminPromptConfig,
-  PromptConfigType,
+  ConfigurablePromptType,
 } from "@/lib/settings/types";
 import { fetchJsonOrThrow } from "@/lib/utils/http";
 
@@ -25,7 +25,7 @@ export type ModelApiConfigPayload = {
 
 export type PromptConfigPayload = {
   name: string;
-  type: PromptConfigType;
+  type: ConfigurablePromptType;
   prompt?: string;
   userPrompt: string | null;
   systemPrompt?: string | null;

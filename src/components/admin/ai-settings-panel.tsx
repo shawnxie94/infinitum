@@ -67,7 +67,7 @@ import type {
   AdminModelApiConfig,
   AdminPromptConfig,
   AdminSettingsSnapshot,
-  PromptConfigType,
+  ConfigurablePromptType,
 } from "@/lib/settings/types";
 import { cx } from "@/lib/ui/cx";
 
@@ -76,7 +76,7 @@ type AiSettingsPanelMode = "model-api" | "prompt";
 type AiSettingsPanelProps = {
   initialSettings: AdminSettingsSnapshot;
   mode: AiSettingsPanelMode;
-  initialPromptType?: PromptConfigType;
+  initialPromptType?: ConfigurablePromptType;
 };
 
 type HeaderEntry = { key: string; value: string };
@@ -101,7 +101,7 @@ type ModelFormState = {
 
 type PromptFormState = {
   name: string;
-  type: PromptConfigType;
+  type: ConfigurablePromptType;
   prompt: string;
   systemPrompt: string;
   templateJson: string;
@@ -113,12 +113,14 @@ type PromptFormState = {
   isDefault: boolean;
 };
 
-function getUserPromptHelpText(type: PromptConfigType) {
+function getUserPromptHelpText(type: ConfigurablePromptType) {
   switch (type) {
     case "daily_report":
       return "可以补充希望优先关注的内容类型、取舍偏好或表达风格，例如关注产品进展、政策影响、公司动态，或减少泛泛评论。";
     case "daily_report_review":
       return "可以补充希望重点检查的内容和判断侧重点，例如关注事实准确性、重要进展遗漏、重复主题或低价值内容。";
+    case "item_filter":
+      return "填写关注范围。启用并设为默认后生效。";
     case "item_understanding":
       return "可以补充希望重点关注的内容类型、判断角度或过滤偏好，例如突出产品进展、识别营销内容，或强调事件影响。";
     case "cluster_summary":
@@ -130,10 +132,10 @@ function getUserPromptHelpText(type: PromptConfigType) {
   }
 }
 
-function UserPromptLabel({ type }: { type: PromptConfigType }) {
+function UserPromptLabel({ type }: { type: ConfigurablePromptType }) {
   return (
     <span className="inline-flex items-center gap-1.5">
-      <span>用户提示词</span>
+      <span>{type === "item_filter" ? "关注范围" : "用户提示词"}</span>
       <span className="group relative inline-flex" onClick={(event) => event.preventDefault()}>
         <button
           type="button"
@@ -225,14 +227,15 @@ function maskHeaderValue(value: string) {
 }
 
 // 与 provider 侧采样契约一致：判定类任务温度固定为 0，界面只读展示。
-const TEMPERATURE_LOCKED_FORM_TYPES: ReadonlySet<PromptConfigType> = new Set([
+const TEMPERATURE_LOCKED_FORM_TYPES: ReadonlySet<ConfigurablePromptType> = new Set([
+  "item_filter",
   "item_understanding",
   "cluster_match",
   "cluster_merge",
   "daily_report_review",
 ]);
 
-function buildEmptyPromptForm(type: PromptConfigType): PromptFormState {
+function buildEmptyPromptForm(type: ConfigurablePromptType): PromptFormState {
   const template = type === "daily_report" ? createDailyReportTemplate() : null;
   const templateJson = template
     ? stringifyDailyReportTemplate(template)
@@ -336,7 +339,7 @@ async function writeClipboardText(value: string): Promise<boolean> {
   }
 }
 
-function updatePromptTypeUrl(promptType: PromptConfigType) {
+function updatePromptTypeUrl(promptType: ConfigurablePromptType) {
   if (typeof window === "undefined") {
     return;
   }
@@ -354,7 +357,7 @@ export function AiSettingsPanel({ initialSettings, mode, initialPromptType = "it
   const { showToast } = useToast();
   const [modelConfigs, setModelConfigs] = useState(initialSettings.modelApiConfigs);
   const [promptConfigs, setPromptConfigs] = useState(initialSettings.promptConfigs);
-  const [selectedPromptType, setSelectedPromptType] = useState<PromptConfigType>(initialPromptType);
+  const [selectedPromptType, setSelectedPromptType] = useState<ConfigurablePromptType>(initialPromptType);
 
   const [showModelModal, setShowModelModal] = useState(false);
   const [modelListTab, setModelListTab] = useState<"chat" | "embedding">("chat");
@@ -1486,7 +1489,7 @@ export function AiSettingsPanel({ initialSettings, mode, initialPromptType = "it
                         {config.type === "item_understanding" ? <QualityRubricCardSummary config={config} /> : null}
                         {config.type !== "daily_report" && config.userPrompt ? (
                           <div>
-                            <span className="font-medium">用户提示词：</span>
+                            <span className="font-medium">{config.type === "item_filter" ? "关注范围" : "用户提示词"}：</span>
                             <code className="mt-1 block max-h-20 overflow-y-auto rounded bg-[var(--bg-muted)] px-2 py-1 text-xs">
                               {config.userPrompt.length > 120
                                 ? `${config.userPrompt.slice(0, 120)}...`
@@ -1583,7 +1586,7 @@ export function AiSettingsPanel({ initialSettings, mode, initialPromptType = "it
             onChange={(event) =>
               setPromptForm((current) => ({ ...current, name: event.target.value }))
             }
-            placeholder={promptForm.type === "daily_report" ? "日报模板名称" : "默认内容分析提示词"}
+            placeholder={promptForm.type === "daily_report" ? "日报模板名称" : promptForm.type === "item_filter" ? "初筛配置名称" : "默认内容分析提示词"}
           />
         </FormBlock>
 
@@ -1612,7 +1615,7 @@ export function AiSettingsPanel({ initialSettings, mode, initialPromptType = "it
         {promptForm.type !== "daily_report" ? (
           <FormBlock label={<UserPromptLabel type={promptForm.type} />}>
             <TextArea
-              aria-label="用户提示词"
+              aria-label={promptForm.type === "item_filter" ? "关注范围" : "用户提示词"}
               className="min-h-[8rem] resize-y"
               rows={6}
               value={promptForm.prompt}

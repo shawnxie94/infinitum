@@ -17,6 +17,7 @@ import {
 import { shouldTranslateTitle, stripHtmlTags } from "@/lib/feed/presentation";
 import { shouldSkipJinaForUrl } from "@/lib/ingestion/article";
 import { buildDedupeKeys, shouldFetchFullText } from "@/lib/ingestion/dedupe";
+import { startInterestFilter } from "./interest-filter";
 import { evaluateRuleFilter } from "@/lib/ingestion/filtering";
 import {
   evaluateStaleContent,
@@ -570,7 +571,17 @@ export async function processFeedItem({
     };
   }
 
-  const shouldFetchBecauseContentIsShort = shouldFetchFullText(contentForFullTextDecision, fullTextFetchThreshold);
+  const interest = aiParsingEnabled && aiProvider.filterItem && !existing?.restoredByAdminAt &&
+    existing?.moderationStatus !== "restored" && !hasActiveSplitChildren
+    ? await startInterestFilter({
+        run: aiProvider.filterItem, policyHash: aiProvider.filterPolicyHash,
+        item, title: originalTitle, source: sourceName, rssContent, rssExcerpt, fullText,
+        threshold: fullTextFetchThreshold, checkpoint: existing?.interestFilterJson, signal,
+      })
+    : null;
+  signal?.throwIfAborted();
+  const shouldFetchBecauseContentIsShort = shouldFetchFullText(contentForFullTextDecision, fullTextFetchThreshold)
+    || (interest?.needsEvidence && fullTextFetchThreshold > 0);
   const shouldFetchBecauseRssHtml =
     contentExtraction.jinaEnabled &&
     !shouldSkipJinaForUrl(originalUrl) &&
@@ -583,7 +594,22 @@ export async function processFeedItem({
     used: null as "local" | "jina" | null,
   };
 
-  if (!fullText && (shouldFetchBecauseContentIsShort || shouldFetchBecauseRssHtml)) {
+  async function saveCheckpoint(interestFilterJson?: string) {
+    const checkpoint = await prisma.item.upsert({
+      where: { urlHash: dedupeKeys.urlHash },
+      create: {
+        sourceId, originalUrl, canonicalUrl: dedupeKeys.canonicalUrl, urlHash: dedupeKeys.urlHash,
+        originalTitle, author, publishedAt: resolvedPublishedAt.value, publishedAtKnown: resolvedPublishedAt.known,
+        rssExcerpt, rssContent, fullText, interestFilterJson, status: fullText ? "fetched" : "new",
+      },
+      update: { fullText, interestFilterJson },
+      select: { id: true },
+    });
+    storedItemId = checkpoint.id;
+  }
+
+  if (!fullText && !interest?.rejected && !interest?.hasBody &&
+      (shouldFetchBecauseContentIsShort || shouldFetchBecauseRssHtml)) {
     fullTextFetchAttempted = true;
     const fetchStartedAt = Date.now();
     try {
@@ -604,30 +630,8 @@ export async function processFeedItem({
       if (signal?.aborted) throw error;
       appendIssue(issues, error, "Unknown article fetch error");
     }
-    if (fullTextFetched && fullText) {
-        // Persist before invoking AI: a later cancellation or worker crash must
-        // not force another network fetch for text already retrieved.
-        const checkpoint = await prisma.item.upsert({
-          where: { urlHash: dedupeKeys.urlHash },
-          create: {
-            sourceId,
-            originalUrl,
-            canonicalUrl: dedupeKeys.canonicalUrl,
-            urlHash: dedupeKeys.urlHash,
-            originalTitle,
-            author,
-            publishedAt: resolvedPublishedAt.value,
-            publishedAtKnown: resolvedPublishedAt.known,
-            rssExcerpt,
-            rssContent,
-            fullText,
-            status: "fetched",
-          },
-          update: { fullText },
-          select: { id: true },
-        });
-        storedItemId = checkpoint.id;
-    }
+    // Save before a follow-up. Otherwise combine text and verdict in the pre-understanding checkpoint.
+    if (fullTextFetched && (!interest || interest.needsEvidence || signal?.aborted)) await saveCheckpoint();
   }
 
   signal?.throwIfAborted();
@@ -641,15 +645,22 @@ export async function processFeedItem({
   });
   addElapsed(timings, "ruleFilterMs", ruleFilterStartedAt);
 
-  if (ruleFilter.filtered) {
+  const screening = await interest?.finish(fullText, ruleFilter.filtered);
+  const interestFilterJson = screening?.json;
+  signal?.throwIfAborted();
+  if (ruleFilter.filtered || screening?.filtered) {
     status = "filtered";
     summaryStatus = "pending";
     analysisStatus = "pending";
-    filterReason = ruleFilter.reason;
+    filterReason = ruleFilter.filtered ? ruleFilter.reason : "out_of_scope";
     moderationStatus = "filtered";
-    moderationReason = "rule_filter";
-    moderationDetail = ruleFilter.detail;
+    moderationReason = ruleFilter.filtered ? "rule_filter" : "other";
+    moderationDetail = ruleFilter.filtered ? ruleFilter.detail : "兴趣初筛：不在关注范围内";
+    if (screening?.filtered) aggregationParseStatus = null;
   } else if (aiParsingEnabled) {
+    if (interestFilterJson && (interestFilterJson !== existing?.interestFilterJson || (fullTextFetched && !interest?.needsEvidence))) {
+      await saveCheckpoint(interestFilterJson);
+    }
     signal?.throwIfAborted();
     const translateTitle = shouldTranslateTitle(originalTitle);
     const understandingInput = buildItemUnderstandingInput({
@@ -746,7 +757,7 @@ export async function processFeedItem({
         const events = understanding.aggregation.events;
         const preUpsertStartedAt = Date.now();
         const preUpsert = await upsertItem(
-          { id: existing?.id, urlHash: dedupeKeys.urlHash },
+          { id: storedItemId ?? undefined, urlHash: dedupeKeys.urlHash },
           {
             sourceId,
             originalUrl,
@@ -894,6 +905,7 @@ export async function processFeedItem({
       summaryStatus,
       analysisStatus,
       filterReason,
+      interestFilterJson,
       moderationStatus,
       moderationReason,
       moderationDetail,
@@ -1062,7 +1074,7 @@ export async function processFeedItem({
       aggregationEventCount,
       analysisCompleted,
       analysisFailed,
-      analysisFiltered: analysisCompleted && moderationStatus === "filtered",
+      analysisFiltered: Boolean(screening?.filtered) || (analysisCompleted && moderationStatus === "filtered"),
       updatedExisting: !isNew && moderationStatus !== "filtered",
       fullTextFetchAttempted,
       fullTextFetchReason: fullTextFetchAttempted ? fullTextFetchReason : undefined,

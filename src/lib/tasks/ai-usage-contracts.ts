@@ -11,6 +11,7 @@ import type {
  */
 
 export const TASK_AI_CALL_BREAKDOWN_LABELS: Record<TaskAiCallBreakdownKey, string> = {
+  item_filter: "兴趣初筛",
   item_understanding: "条目理解",
   cluster_match: "聚合匹配",
   cluster_summary: "聚合摘要",

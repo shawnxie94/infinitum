@@ -1,0 +1,105 @@
+import { createHash } from "node:crypto";
+import { InvalidFilterResponse, type ItemFilter, type Verdict } from "@/lib/ai/protocols/item-filter";
+import { buildAggregationParsingInput } from "./model-input";
+import type { ParsedFeedItem } from "./types";
+
+const BODY_LIMIT = 28_000;
+
+type Round = Verdict | { failure: "invalid_response" | "request_failed" | "timeout" };
+
+function clean(text?: string | null) {
+  return buildAggregationParsingInput(text ?? "").replace(/\s+/g, " ").trim();
+}
+
+function hasNewEvidence(body: string, known: string[]) {
+  const compact = (text: string) => text.replace(/https?:\/\/\S+/gi, "").replace(/[^\p{L}\p{N}]/gu, "").toLowerCase();
+  let novel = compact(body);
+  for (const text of known) {
+    const previous = compact(text);
+    if (!previous) continue;
+    if (previous.includes(novel)) return false;
+    novel = novel.replaceAll(previous, "");
+  }
+  return novel.length >= 20;
+}
+
+// A transcript belongs only to this invocation. The checkpoint stores codes
+// and an identity, never the messages or the model's free-form output.
+export async function startInterestFilter(input: {
+  run: ItemFilter;
+  policyHash?: string;
+  item: ParsedFeedItem;
+  title: string;
+  source: string;
+  rssContent: string | null;
+  rssExcerpt: string | null;
+  fullText: string | null;
+  threshold: number;
+  checkpoint?: string | null;
+  signal?: AbortSignal;
+}) {
+  const rss = clean(input.rssContent);
+  const excerpt = clean(input.rssExcerpt);
+  const summary = excerpt || rss;
+  const cachedBody = clean(input.fullText);
+  const encoded = input.item["content:encoded"];
+  const hasBody = Boolean(cachedBody || (rss && (input.item.content || encoded) &&
+    (rss.length >= input.threshold || (encoded && hasNewEvidence(rss, [excerpt, input.title])))));
+  const evidence: Parameters<ItemFilter>[0]["evidence"] = {
+    title: input.title.slice(0, 512),
+    source: input.source.slice(0, 160),
+    categories: Array.isArray(input.item.categories)
+      ? input.item.categories.slice(0, 12).filter((value): value is string => typeof value === "string")
+        .map((value) => value.slice(0, 80))
+      : [],
+    summary: summary.slice(0, 2000),
+    body: hasBody ? (cachedBody || rss).slice(0, BODY_LIMIT) : undefined,
+  };
+  if (evidence.body?.startsWith(evidence.summary)) evidence.summary = "";
+
+  const identity = (body: string) => createHash("sha256").update(JSON.stringify([
+    input.policyHash, evidence.title, evidence.source, evidence.categories, summary, rss, body, input.threshold,
+  ])).digest("hex");
+  if (input.policyHash && input.checkpoint) {
+    try {
+      const previous = JSON.parse(input.checkpoint);
+      if (previous?.identity === identity(cachedBody) && previous.completed === true) {
+        const json = input.checkpoint;
+        return { hasBody, rejected: false, needsEvidence: false, finish: async () => ({ json, filtered: false }) };
+      }
+    } catch {
+      // Ignore an unreadable checkpoint.
+    }
+  }
+  const rounds: Round[] = [];
+  async function ask(followUp?: Parameters<ItemFilter>[0]["followUp"]) {
+    input.signal?.throwIfAborted();
+    try {
+      const result = await input.run({ evidence, followUp, signal: input.signal });
+      rounds.push(result.verdict);
+      return result;
+    } catch (error) {
+      input.signal?.throwIfAborted();
+      rounds.push({ failure: error instanceof InvalidFilterResponse ? "invalid_response"
+        : error instanceof Error && /timeout|timed out/i.test(error.name + error.message) ? "timeout" : "request_failed" });
+    }
+  }
+  const first = await ask();
+  const needsEvidence = !hasBody && first?.verdict.decision === "uncertain";
+  return {
+    hasBody,
+    rejected: first?.verdict.decision === "filter",
+    needsEvidence,
+    async finish(fullText: string | null, blocked: boolean) {
+      let filtered = first?.verdict.decision === "filter";
+      const body = fullText === input.fullText ? cachedBody : clean(fullText);
+      const supplement = body.slice(0, BODY_LIMIT);
+      if (!blocked && needsEvidence && hasNewEvidence(supplement, [summary, rss, input.title])) {
+        const second = await ask({ previous: first.response, body: supplement });
+        filtered = second?.verdict.decision === "filter";
+      }
+      const json = JSON.stringify({ identity: identity(body), rounds, completed: !blocked && !filtered });
+      return { json, filtered };
+    },
+  };
+}

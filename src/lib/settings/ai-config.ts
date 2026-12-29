@@ -6,13 +6,14 @@ import {
   DEFAULT_ENTITY_ALIAS_CHECK_USER_PROMPT_TEMPLATE,
   DEFAULT_ITEM_UNDERSTANDING_USER_PROMPT_TEMPLATE,
 } from "@/config/prompts";
-import type { PromptConfigType } from "@/lib/settings/types";
+import type { ConfigurablePromptType } from "@/lib/settings/types";
 
 export const PROMPT_TYPE_OPTIONS: Array<{
-  value: PromptConfigType;
+  value: ConfigurablePromptType;
   label: string;
 }> = [
   { value: "item_understanding", label: "条目理解" },
+  { value: "item_filter", label: "兴趣初筛" },
   { value: "cluster_summary", label: "聚合摘要" },
   { value: "cluster_match", label: "归组判定" },
   { value: "cluster_merge", label: "聚合合并" },
@@ -20,12 +21,14 @@ export const PROMPT_TYPE_OPTIONS: Array<{
   { value: "daily_report_review", label: "AI 日报审核" },
 ];
 
-export function getPromptTypeLabel(type: PromptConfigType): string {
+export function getPromptTypeLabel(type: ConfigurablePromptType): string {
   return PROMPT_TYPE_OPTIONS.find((option) => option.value === type)?.label ?? type;
 }
 
-export function getDefaultPromptConfigName(type: PromptConfigType): string {
+export function getDefaultPromptConfigName(type: ConfigurablePromptType): string {
   switch (type) {
+    case "item_filter":
+      return "默认兴趣初筛提示词";
     case "item_understanding":
       return "默认条目理解提示词";
     case "cluster_summary":
@@ -43,8 +46,10 @@ export function getDefaultPromptConfigName(type: PromptConfigType): string {
   }
 }
 
-export function getDefaultPromptTemplate(type: PromptConfigType): string {
+export function getDefaultPromptTemplate(type: ConfigurablePromptType): string {
   switch (type) {
+    case "item_filter":
+      return "";
     case "item_understanding":
       return DEFAULT_ITEM_UNDERSTANDING_USER_PROMPT_TEMPLATE;
     case "cluster_summary":
@@ -62,12 +67,14 @@ export function getDefaultPromptTemplate(type: PromptConfigType): string {
   }
 }
 
-export function getDefaultPromptSampling(type: PromptConfigType): {
+export function getDefaultPromptSampling(type: ConfigurablePromptType): {
   temperature: number | null;
   maxTokens: number | null;
   topP: number | null;
 } {
   switch (type) {
+    case "item_filter":
+      return { temperature: 0, maxTokens: 128, topP: null };
     case "item_understanding":
       return {
         temperature: 0,

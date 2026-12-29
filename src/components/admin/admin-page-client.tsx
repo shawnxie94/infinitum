@@ -33,7 +33,7 @@ import {
   IconMonitor,
   IconCheck,
 } from "@/components/ui/icons";
-import type { AdminHeaderLink, AdminSettingsSnapshot, PromptConfigType } from "@/lib/settings/types";
+import type { AdminHeaderLink, AdminSettingsSnapshot, ConfigurablePromptType } from "@/lib/settings/types";
 import type { BackgroundTaskRunStatus, TaskRunSnapshot } from "@/lib/tasks/types";
 
 type PrimaryTab = "monitoring" | "settings";
@@ -131,8 +131,9 @@ function normalizeTaskSettingsSubSection(value: string | null): TaskSettingsSubS
   return "ingestion";
 }
 
-function normalizePromptType(value: string | null): PromptConfigType {
+function normalizePromptType(value: string | null): ConfigurablePromptType {
   if (
+    value === "item_filter" ||
     value === "item_understanding" ||
     value === "cluster_summary" ||
     value === "cluster_match" ||
@@ -404,6 +405,9 @@ export function AdminPageClient({ headerLinks = [] }: { headerLinks?: AdminHeade
       params.set("section", routeState.settingsSection);
       if (routeState.settingsSection === "ai") {
         params.set("view", routeState.aiSubSection);
+        if (routeState.aiSubSection === "prompt" && selectedPromptType !== "item_understanding") {
+          params.set("promptType", selectedPromptType);
+        }
       } else if (routeState.settingsSection === "content") {
         params.set("view", routeState.contentSettingsSubSection);
       } else if (routeState.settingsSection === "tasks") {
@@ -416,6 +420,7 @@ export function AdminPageClient({ headerLinks = [] }: { headerLinks?: AdminHeade
     focusedTaskId,
     pathname,
     routeState,
+    selectedPromptType,
     rangeDaysFilter,
     shouldOpenClusterReview,
     shouldOpenSourceAttentionSummary,

@@ -62,6 +62,25 @@ describe("admin settings service", () => {
     await prisma.eventBriefingConfig.deleteMany();
   });
 
+  it("opts into interest filtering only with an enabled default instruction and resolves its own model", async () => {
+    expect((await getIngestionRuntimeConfig()).selectedPromptConfigs?.itemFilter).toBeUndefined();
+    const model = await createModelApiConfig({
+      type: "chat", name: "初筛模型", baseUrl: "https://model.invalid/v1", apiKey: "offline", modelName: "screen",
+      isEnabled: true, isDefault: false, dimensions: null, batchSize: null, timeoutMs: null, ingestionItemConcurrency: 2,
+    });
+    const input = {
+      type: "item_filter" as const, name: "初筛", userPrompt: "关注技术", modelApiConfigId: model.id,
+      isDefault: true, isEnabled: true,
+    };
+    await expect(createPromptConfig({ ...input, userPrompt: " " })).rejects.toThrow("关注范围");
+    const created = await createPromptConfig(input);
+    expect((await getIngestionRuntimeConfig()).selectedPromptConfigs?.itemFilter).toMatchObject({
+      userPrompt: "关注技术", modelApi: { model: "screen" },
+    });
+    await settingsService.updatePromptConfig(created.id, { ...input, isEnabled: false });
+    expect((await getIngestionRuntimeConfig()).selectedPromptConfigs?.itemFilter).toBeUndefined();
+  });
+
   it("seeds code defaults into model and prompt tables when the database is empty", async () => {
     const runtimeConfig = await getIngestionRuntimeConfig();
     const settings = await getAdminSettings();

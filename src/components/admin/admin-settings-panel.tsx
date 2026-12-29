@@ -20,7 +20,7 @@ import { SelectField } from "@/components/ui/select-field";
 import { TextArea } from "@/components/ui/text-area";
 import { TextInput } from "@/components/ui/text-input";
 import { useToast } from "@/components/ui/toast";
-import type { AdminEventBriefingChannel, AdminSettingsSnapshot, PromptConfigType } from "@/lib/settings/types";
+import type { AdminEventBriefingChannel, AdminSettingsSnapshot, ConfigurablePromptType } from "@/lib/settings/types";
 import { DEFAULT_SCHEDULE_TIMEZONE, DEFAULT_DAILY_REPORT_RECENT_TOPIC_LOOKBACK_DAYS, MAX_CLEANUP_RETENTION_DAYS, MAX_AGGREGATION_SPLIT_MAX_EVENTS, MAX_DAILY_REPORT_OFFSET_DAYS, MAX_FULL_TEXT_FETCH_THRESHOLD, MAX_SOURCE_CONCURRENCY, MIN_CLEANUP_RETENTION_DAYS, MIN_AGGREGATION_SPLIT_MAX_EVENTS, MIN_DAILY_REPORT_OFFSET_DAYS, MIN_FULL_TEXT_FETCH_THRESHOLD, MIN_SOURCE_CONCURRENCY, MAX_PER_SOURCE_ITEM_LIMIT, MAX_DAILY_REPORT_CANDIDATE_LIMIT, MIN_DAILY_REPORT_CANDIDATE_LIMIT, MIN_DAILY_REPORT_RECENT_TOPIC_LOOKBACK_DAYS, MIN_PER_SOURCE_ITEM_LIMIT, MIN_PROCESSING_WINDOW_DAYS, MAX_PROCESSING_WINDOW_DAYS } from "@/lib/tasks/scheduler";
 import { cx } from "@/lib/ui/cx";
 
@@ -31,7 +31,7 @@ type AdminSettingsPanelProps = {
   onRefresh?: () => void;
   embedMode?: boolean;
   activeSection?: AdminSettingsSection;
-  initialPromptType?: PromptConfigType;
+  initialPromptType?: ConfigurablePromptType;
   initialOpenEntitySuggestions?: boolean;
 };
 

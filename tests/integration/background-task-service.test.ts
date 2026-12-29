@@ -1050,6 +1050,7 @@ describe("background task persistence", () => {
     expect(snapshot.recentTasks[0]?.aiCallCountActual).toBe(3);
     expect(snapshot.recentTasks[0]?.aiCallCountEstimated).toBe(8);
     expect(snapshot.recentTasks[0]?.aiCallBreakdown).toEqual([
+      { key: "item_filter", label: "兴趣初筛", actual: 0, estimated: 0 },
       {
         key: "item_understanding",
         label: "条目理解",

@@ -124,6 +124,7 @@ enum ClusterConstraintScope {
 }
 
 enum PromptConfigType {
+  item_filter
   item_understanding
   cluster_summary
   cluster_match
@@ -196,6 +197,7 @@ model Item {
   status                   ItemStatus                 @default(new)
   summaryStatus            ProcessingCheckpointStatus @default(pending)
   analysisStatus           ProcessingCheckpointStatus @default(pending)
+  interestFilterJson       String?
   filterReason             String?
   moderationStatus         ModerationStatus           @default(allowed)
   moderationReason         ModerationReason?

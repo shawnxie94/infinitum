@@ -2,6 +2,10 @@ import type { BackgroundTaskRun } from "@prisma/client";
 import type { DomainTaskContext } from "@infinitum/ai/orchestration/task-definition";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { restoreFilteredItem } from "@/lib/items/service";
+import { createInterestFilter } from "@/lib/ai/interest-filter";
+import { listFeedItems } from "@/lib/feed/repository";
+import { resolveFeedFilters } from "@/lib/feed/range";
 import { recomputeCluster } from "@/lib/clusters/service";
 import { findRecentActiveClusterCandidates } from "@/lib/clusters/repository";
 import { prisma } from "@/lib/db";
@@ -357,6 +361,152 @@ describe("ingestion workflow stages", () => {
     await prisma.sourceGroup.deleteMany();
     await prisma.blacklistKeyword.deleteMany();
     await prisma.taskSchedule.deleteMany();
+  });
+
+  it("uses the saved filter through the SDK, skips disabled sources and stops before understanding", async () => {
+    const model = await prisma.modelApiConfig.create({ data: {
+      name: "初筛模型", baseUrl: "https://screen.invalid/v1", apiKey: "offline-test", modelName: "screen",
+      isEnabled: true, isDefault: false,
+    } });
+    await prisma.modelApiConfig.create({ data: {
+      name: "默认模型", baseUrl: "https://deep.invalid/v1", apiKey: "offline-test", modelName: "deep",
+      isEnabled: true, isDefault: true,
+    } });
+    await prisma.promptConfig.create({ data: {
+      type: "item_filter", name: "初筛", modelApiConfigId: model.id, prompt: "仅关注技术",
+      isDefault: true, isEnabled: true,
+    } });
+    const receiptCount = await prisma.aiRequestReceipt.count({ where: { operation: "item_filter", model: "screen" } });
+    const requests: { model: string; messages: { role: string; content: string }[] }[] = [];
+    const articleFetcher = vi.fn().mockResolvedValue("新增正文，包含原先标题和摘要中未能确定的详细报道。");
+    const unsure = '{"decision":"uncertain","reasonCode":"insufficient_signal"}';
+    const http = vi.fn<typeof fetch>().mockImplementation(async (_url, init) => {
+      const body = JSON.parse(String(init?.body));
+      requests.push(body);
+      const content = requests.length === 1 ? unsure : '{"decision":"filter","reasonCode":"out_of_scope"}';
+      return Response.json({ id: "offline", model: body.model, created: 1,
+        choices: [{ index: 0, message: { role: "assistant", content }, finish_reason: "stop" }],
+        usage: { prompt_tokens: 32, completion_tokens: 12, total_tokens: 44 } });
+    });
+    vi.stubGlobal("fetch", http);
+    try {
+      await runIngestionWorkflowStagesForTest({
+        parser: { parseURL: async (url) => ({ items: [{ title: "新消息", link: url + "/article" }] }) },
+        sourceConfigs: [true, false].map((enabled) => ({
+          name: String(enabled), rssUrl: "https://rss.invalid/" + enabled, siteUrl: "https://rss.invalid",
+          enabled: true, aiParsingEnabled: enabled, aggregationEnabled: false,
+        })),
+        blacklist: [], articleFetcher, fullTextFetchThreshold: 80,
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(requests.map((r) => r.model)).toEqual(["screen", "screen"]);
+    expect(requests[0].messages.map((m) => m.role)).toEqual(["system", "user"]);
+    expect(requests[0].messages[1].content).toContain("仅关注技术");
+    expect(requests[1].messages.slice(0, 3)).toEqual([...requests[0].messages, { role: "assistant", content: unsure }]);
+    expect(requests[1].messages.at(-1)).toMatchObject({ role: "user", content: expect.stringContaining("新增正文") });
+    expect(await prisma.item.findFirst({ where: { originalUrl: { contains: "/false/" } } })).toMatchObject({
+      status: "processed", interestFilterJson: null,
+    });
+    expect(await prisma.item.findFirst({ where: { originalUrl: { contains: "/true/" } } })).toMatchObject({
+      status: "filtered", filterReason: "out_of_scope",
+    });
+    const task = await prisma.backgroundTaskRun.findFirstOrThrow({ where: { kind: "ingestion" } });
+    expect(JSON.parse(task.aiCallBreakdownJson!)).toContainEqual(expect.objectContaining({
+      key: "item_filter", actual: 2, totalTokens: 88,
+    }));
+    const receipts = await prisma.aiRequestReceipt.findMany({ where: { operation: "item_filter", model: "screen" } });
+    expect(receipts).toHaveLength(receiptCount + 2);
+    expect(receipts.every((row) => row.responseRaw === null)).toBe(true);
+  });
+
+  it("isolates progressive interest checks across concurrent items and reuses fetched evidence", async () => {
+    const pass = '{"decision":"pass","reasonCode":"in_scope"}';
+    const reject = '{"decision":"filter","reasonCode":"out_of_scope"}';
+    const unsure = '{"decision":"uncertain","reasonCode":"insufficient_signal"}';
+    const model = { apiKey: "offline", baseURL: "https://model.invalid/v1", model: "screen" };
+    const requests: Array<Array<{ role: string; content: string }>> = [];
+    const create = vi.fn(async ({ messages, model }: { messages: typeof requests[number]; model: string }) => {
+      expect(model).toBe("screen");
+      requests.push(messages);
+      const initial = messages[1].content;
+      if (initial.includes("超时")) throw new Error("timeout");
+      const content = initial.includes("非法") ? '{"decision":"filter","reasonCode":"in_scope"}'
+        : initial.includes("体育赛果") ? reject
+        : initial.includes("技术合集") ? pass
+        : messages.length === 2 ? unsure
+        : initial.includes("谜题甲") ? reject : initial.includes("谜题乙") ? pass : unsure;
+      return { choices: [{ message: { content }, finish_reason: "stop" }] };
+    });
+    const provider = createInterestFilter(
+      { systemPrompt: "", userInstruction: "关注技术", modelApi: model },
+      { ...model, model: "deep" }, undefined, { chat: { completions: { create } } },
+    );
+    const aiProvider = { ...provider, ...buildAiProviderMock() };
+    const rssBody = "完整报道的正文".repeat(40);
+    const titles = ["体育赛果", "谜题甲", "谜题乙", "谜题丙", "技术合集", "原样返回", "抓取失败", "非法", "超时", "已有全文", "黑名单词"];
+    const items = titles.map((title, index) => ({
+      title, link: "https://offline.invalid/" + index, categories: ["资讯"],
+      contentSnippet: title === "技术合集" ? "体育和技术进展" : "简讯",
+      "content:encoded": title === "已有全文" ? rssBody : undefined,
+    }));
+    const articleFetcher = vi.fn(async (url: string) => {
+      const title = titles[Number(url.split("/").pop())];
+      if (title === "抓取失败") throw new Error("offline");
+      if (title === "原样返回") return "<p>简讯</p>";
+      return title + "新增证据".repeat(30);
+    });
+    const options = {
+      parser: { parseURL: async () => ({ items }) }, articleFetcher, aiProvider,
+      sourceConfigs: [{ name: "离线源", rssUrl: "https://offline.invalid/feed", siteUrl: "https://offline.invalid", enabled: true, aiParsingEnabled: true }],
+      blacklist: ["黑名单词"], itemConcurrency: 4, perSourceItemLimit: 20, fullTextFetchThreshold: 80,
+    };
+    await runIngestionWorkflowStagesForTest(options);
+    const rows = await prisma.item.findMany();
+    const row = (title: string) => rows.find((entry) => entry.originalTitle === title)!;
+    expect(rows).toHaveLength(11);
+    expect(requests).toHaveLength(13);
+    expect(articleFetcher).toHaveBeenCalledTimes(8);
+    expect(aiProvider.understandItem).toHaveBeenCalledTimes(8);
+    for (const title of ["谜题甲", "谜题乙", "谜题丙"]) {
+      const [first, second] = requests.filter((messages) => messages[1].content.includes(title));
+      expect(first.map((message) => message.role)).toEqual(["system", "user"]);
+      expect(first[1].content).toContain("关注技术");
+      expect(first[1].content).toContain("资讯");
+      expect(second).toEqual([...first, { role: "assistant", content: unsure },
+        { role: "user", content: JSON.stringify({ body: title + "新增证据".repeat(30) }) }]);
+      expect(row(title).interestFilterJson).not.toContain("新增证据");
+    }
+    expect(requests.filter((messages) => messages[1].content.includes(rssBody))).toHaveLength(1);
+    expect(aiProvider.understandItem).toHaveBeenCalledWith(row("谜题乙").fullText, expect.objectContaining({ title: "谜题乙" }));
+    for (const title of ["体育赛果", "谜题甲"]) {
+      expect(row(title)).toMatchObject({ status: "filtered", filterReason: "out_of_scope", clusterId: null, nextProcessingRetryAt: null });
+    }
+    expect(row("黑名单词").interestFilterJson).toBeNull();
+    expect(row("非法").interestFilterJson).toContain("invalid_response");
+    expect(row("超时").interestFilterJson).toContain("timeout");
+    expect(row("谜题丙").status).toBe("processed");
+    const feed = await listFeedItems(resolveFeedFilters({ range: "7d", sort: "score_desc" }), { page: 1, size: 20 });
+    expect(feed.items).toHaveLength(8);
+    const task = await prisma.backgroundTaskRun.findFirstOrThrow({ where: { kind: "ingestion" } });
+    expect(JSON.parse(task.aiCallBreakdownJson!)).toContainEqual(expect.objectContaining({ key: "item_filter", actual: 13 }));
+    await runIngestionWorkflowStagesForTest(options);
+    expect(requests).toHaveLength(13);
+    expect(articleFetcher).toHaveBeenCalledTimes(8);
+
+    items.reverse(); // Changed feed, unchanged evidence for each URL.
+    await restoreFilteredItem(row("体育赛果").id, { aiProvider });
+    await prisma.item.update({ where: { id: row("超时").id }, data: { analysisStatus: "failed" } });
+    await runIngestionWorkflowStagesForTest(options);
+    expect(requests).toHaveLength(13);
+    expect(articleFetcher).toHaveBeenCalledTimes(9);
+    expect(await prisma.item.findUnique({ where: { id: row("体育赛果").id } })).toMatchObject({
+      status: "processed", restoredByAdminAt: expect.any(Date),
+    });
+    expect(await prisma.item.findUnique({ where: { id: row("超时").id } })).toMatchObject({
+      analysisStatus: "succeeded", interestFilterJson: row("超时").interestFilterJson,
+    });
   });
 
   it("preserves token usage when later ingestion stages report no token data", () => {

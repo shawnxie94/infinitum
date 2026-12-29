@@ -20,6 +20,7 @@ export type ParsedFeedItem = {
   author?: unknown;
   content?: string | null;
   "content:encoded"?: string | null;
+  categories?: unknown;
   contentSnippet?: string | null;
 };
 

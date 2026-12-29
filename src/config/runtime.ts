@@ -63,6 +63,7 @@ export type RuntimeConfig = {
     dailyReportReview: string;
   };
   selectedPromptConfigs?: {
+    itemFilter?: NonNullable<RuntimeConfig["selectedPromptConfigs"]>["itemUnderstanding"];
     itemUnderstanding: {
       name: string;
       userPrompt: string;

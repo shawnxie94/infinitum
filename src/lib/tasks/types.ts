@@ -171,6 +171,7 @@ export type TaskPipelineCheckpoint = {
 };
 
 export type TaskAiCallBreakdownKey =
+  | "item_filter"
   | "item_understanding"
   | "cluster_match"
   | "cluster_summary"

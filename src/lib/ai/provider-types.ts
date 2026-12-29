@@ -152,6 +152,8 @@ export type EntityAliasCheckDecision = {
 };
 
 export type AiProvider = {
+  filterPolicyHash?: string;
+  filterItem?: import("./protocols/item-filter").ItemFilter;
   understandItem(
     inputText: string,
     metadata: {

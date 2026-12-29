@@ -718,6 +718,7 @@ function applyAdditiveSchemaUpgrades() {
   addColumnIfMissing("items", "processingAttemptCount", "INTEGER NOT NULL DEFAULT 0");
   addColumnIfMissing("items", "nextProcessingRetryAt", "DATETIME");
   addColumnIfMissing("items", "lastProcessingError", "TEXT");
+  addColumnIfMissing("items", "interestFilterJson", "TEXT");
   addColumnIfMissing("items", "publishedAtKnown", "BOOLEAN NOT NULL DEFAULT true");
 
   addColumnIfMissing("prompt_configs", "templateJson", "TEXT");

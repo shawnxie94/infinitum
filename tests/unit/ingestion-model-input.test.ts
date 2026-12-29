@@ -12,11 +12,13 @@ describe("ingestion model input", () => {
         </a>
       </p>
       <a href="https://tracking.tldrnewsletter.com/CL0/https:%2F%2Ftldr.tech%2Fdev%3Futm_source=tldrdev/1/test">Sign Up</a>
+      <a href="https://example.org/&#x110000;&#99999999;">Invalid entities</a>
       <script>window.secret=true</script>
     `;
 
     const output = buildAggregationParsingInput(input);
 
+    expect(output).toContain("Invalid entities");
     expect(output).toContain("I sped up my test suite");
     expect(output).toContain("link: https://gaultier.github.io/blog/I_sped_up_my_test_suite?utm_source=tldrdev");
     expect(output).not.toContain("tracking.tldrnewsletter.com");

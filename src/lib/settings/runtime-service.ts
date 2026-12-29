@@ -102,6 +102,9 @@ export async function getIngestionRuntimeConfig(): Promise<RuntimeConfig> {
   }
 
   const enabledPromptConfigs = promptConfigs.filter((config) => config.isEnabled);
+  const itemFilterConfig = enabledPromptConfigs.find((config) =>
+    config.type === PromptConfigType.item_filter && (!config.modelApiConfigId || config.modelApiConfig?.isEnabled),
+  );
   const itemUnderstandingConfig = pickPromptConfigByType(enabledPromptConfigs, PromptConfigType.item_understanding);
   const clusterSummaryConfig = pickPromptConfigByType(enabledPromptConfigs, PromptConfigType.cluster_summary);
   const clusterMatchConfig = pickPromptConfigByType(enabledPromptConfigs, PromptConfigType.cluster_match);
@@ -136,6 +139,7 @@ export async function getIngestionRuntimeConfig(): Promise<RuntimeConfig> {
         : "",
     },
     selectedPromptConfigs: {
+      itemFilter: itemFilterConfig ? serializeSelectedPromptConfig(itemFilterConfig) : undefined,
       itemUnderstanding: serializeSelectedPromptConfig(itemUnderstandingConfig),
       clusterSummary: serializeSelectedPromptConfig(clusterSummaryConfig),
       clusterMatch: serializeSelectedPromptConfig(clusterMatchConfig),

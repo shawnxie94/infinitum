@@ -787,6 +787,7 @@ describe("sqlite setup", () => {
       PRAGMA trusted_schema = ON;
       DROP INDEX "items_publishedAtKnown_publishedAt_idx";
       DROP INDEX "items_publishedAtKnown_createdAt_idx";
+      ALTER TABLE "items" DROP COLUMN "interestFilterJson";
       ALTER TABLE "items" DROP COLUMN "publishedAtKnown";
       INSERT INTO "sources" (
         "id", "name", "rssUrl", "siteUrl", "updatedAt"
@@ -811,6 +812,8 @@ describe("sqlite setup", () => {
     });
 
     expect(runSqlite(dbPath, `SELECT "originalTitle" FROM "items" WHERE "id" = 'item-published-at-upgrade'`)).toBe("Existing item");
+    execFileSync("node", ["scripts/setup-sqlite.mjs", dbPath]);
+    expect(runSqlite(dbPath, `SELECT "interestFilterJson" IS NULL FROM "items" WHERE "id" = 'item-published-at-upgrade'`)).toBe("1");
     expect(runSqlite(dbPath, `SELECT "publishedAtKnown" FROM "items" WHERE "id" = 'item-published-at-upgrade'`)).toBe("1");
   }, 30_000);
 
