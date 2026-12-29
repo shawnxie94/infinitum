@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/db";
 import { normalizeModelResponseText } from "@/lib/ai/response-format";
+import { canonicalizeCustomRequestParams } from "../../../packages/ai/src/provider/custom-request-params";
 import {
   ensureRuntimeConfigSeeded,
   type FetchModelApiModelsInput,
@@ -284,6 +285,7 @@ export async function testModelApiConfig(
   }
 
   const customHeaders = parseCustomHeaders(config.customHeaders);
+  const customRequestParams = canonicalizeCustomRequestParams(config.customRequestParams);
 
   const response = await fetch(`${config.baseUrl.replace(/\/+$/, "")}/chat/completions`, {
     method: "POST",
@@ -297,6 +299,7 @@ export async function testModelApiConfig(
       messages: [{ role: "user", content: prompt }],
       max_tokens: maxTokens,
       temperature: 0.2,
+      ...customRequestParams,
     }),
   });
 

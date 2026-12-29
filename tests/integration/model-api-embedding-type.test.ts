@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createAiSdkTransport } from "@infinitum/ai/provider/transports";
 
 import { prisma } from "@/lib/db";
 import {
@@ -6,6 +7,7 @@ import {
   createPromptConfig,
   getAdminSettings,
   getIngestionRuntimeConfig,
+  testModelApiConfig,
 } from "@/lib/settings/service";
 
 function buildChatInput(overrides: Partial<Parameters<typeof createModelApiConfig>[0]> = {}) {
@@ -49,6 +51,80 @@ describe("model api config embedding type", () => {
     await prisma.item.deleteMany();
     await prisma.promptConfig.deleteMany();
     await prisma.modelApiConfig.deleteMany();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("sends the same chat extensions as the SDK while preserving probe inputs and headers", async () => {
+    const params = { temperature: 0.8, reasoning_effort: "low", vendor: { flags: [false, 0, null] } };
+    const chat = await createModelApiConfig(buildChatInput({
+      customHeaders: { "X-Test": "probe" },
+      customRequestParams: params,
+    }));
+    const fetchMock = vi.fn<typeof fetch>(async () => Response.json({
+      choices: [{ index: 0, message: { role: "assistant", content: '{"ok":true}' }, finish_reason: "stop" }],
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    const messages = [{ role: "user" as const, content: "ping" }];
+    const runtime = await getIngestionRuntimeConfig();
+    await createAiSdkTransport({ fetch: fetchMock, maxRetries: 0 })({ messages, maxTokens: 17 }, runtime.modelApi);
+    await expect(testModelApiConfig(chat.id, { prompt: "ping", maxTokens: 17 })).resolves.toMatchObject({ success: true });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const [[, sdk], [url, probe]] = fetchMock.mock.calls;
+    expect(url).toBe("https://chat.example.com/v1/chat/completions");
+    expect(probe?.headers).toMatchObject({ Authorization: "Bearer sk-chat", "X-Test": "probe" });
+    const sdkBody = JSON.parse(String(sdk?.body));
+    expect(sdkBody).toMatchObject(params);
+    expect(JSON.parse(String(probe?.body))).toEqual({
+      model: chat.modelName, messages, max_tokens: 17,
+      ...Object.fromEntries(Object.keys(params).map(key => [key, sdkBody[key]])),
+    });
+  });
+
+  const protectedKeyError = "Custom request parameters contain a protected key.";
+  it.each([
+    ...[
+      "model", "messages", "max_tokens", "maxCompletionTokens", "max-output-tokens",
+      "output.token.limit", "tokenBudget", "headers", "Authorization", "apiKey",
+      "__proto__", "constructor", "prototype",
+    ].map(key => ({ key, raw: JSON.stringify({ [key]: "private-value" }), error: protectedKeyError })),
+    { key: "nested credential", raw: '{"vendor":[{"access_token":"private-value"}]}', error: protectedKeyError },
+    { key: "invalid JSON", raw: '{"x":"private-value"', error: "Invalid custom request parameters JSON." },
+    { key: "array", raw: '["private-value"]', error: "Custom request parameters must be a JSON object." },
+  ])("rejects $key before fetch without disclosing secrets", async ({ raw, error }) => {
+    const chat = await createModelApiConfig(buildChatInput());
+    await prisma.modelApiConfig.update({
+      where: { id: chat.id },
+      data: { customRequestParams: raw },
+    });
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const logs = (["log", "info", "warn", "error", "debug"] as const).map(method =>
+      vi.spyOn(console, method).mockImplementation(() => undefined),
+    );
+    await expect(testModelApiConfig(chat.id)).rejects.toThrow(new Error(error));
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(JSON.stringify(logs.map(log => log.mock.calls))).not.toMatch(/private-value|sk-chat/);
+  });
+
+  it("ignores stored chat parameters when probing embeddings", async () => {
+    const embedding = await createModelApiConfig(buildEmbeddingInput());
+    await prisma.modelApiConfig.update({
+      where: { id: embedding.id },
+      data: { customRequestParams: '{"model":"override","temperature":1}' },
+    });
+    const fetchMock = vi.fn<typeof fetch>(async () => Response.json({ data: [{ embedding: [1, 2] }] }));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(testModelApiConfig(embedding.id)).resolves.toMatchObject({ success: true, content: "向量维度 2" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [[url, init]] = fetchMock.mock.calls;
+    expect(url).toBe("https://embed.example.com/v1/embeddings");
+    expect(init?.headers).toMatchObject({ Authorization: "Bearer sk-embed" });
+    expect(JSON.parse(String(init?.body))).toEqual({ model: embedding.modelName, input: ["向量模型连通性测试"] });
   });
 
   it("rejects isDefault on embedding configs", async () => {

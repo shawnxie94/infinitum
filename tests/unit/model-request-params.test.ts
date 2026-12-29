@@ -6,8 +6,7 @@ describe("custom request params", () => {
     expect(canonicalizeCustomRequestParams('{"z":1,"vendor":{"beta":2,"alpha":1}}')).toEqual({ vendor: { alpha: 1, beta: 2 }, z: 1 });
   });
   it.each(["[]", "null", "{", '{"apiKey":"hidden"}', '{"nested":{"authorization":"hidden"}}', '{"maxOutputTokens":9}', '{"vendor":{"max_tokens":9}}', '{"n":2}', '{"__proto__":{"x":1}}'])("rejects unsafe input %s without echoing it", raw => {
-    try { canonicalizeCustomRequestParams(raw); throw new Error("expected rejection"); }
-    catch (error) { expect((error as Error).message).not.toContain("hidden"); }
+    expect(() => canonicalizeCustomRequestParams(raw)).toThrow(/^(?!.*hidden).*custom request parameters/i);
   });
   it("clears blank and empty object and rejects excess depth/size", () => {
     expect(canonicalizeCustomRequestParams("")).toEqual({});
