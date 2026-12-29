@@ -4,7 +4,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { refreshAllClusterFeedStats, refreshClusterFeedStats } from "@/lib/clusters/feed-stats";
 import { resolveFeedFilters } from "@/lib/feed/range";
-import { listFeedItems, listNewsSitemapItems } from "@/lib/feed/repository";
+import { listFeedItems, listFilteredItems, listNewsSitemapItems } from "@/lib/feed/repository";
 
 describe("/api/feed", () => {
   beforeEach(async () => {
@@ -197,6 +197,39 @@ describe("/api/feed", () => {
       ],
     });
     await refreshAllClusterFeedStats();
+  });
+
+  it("paginates filtered items by publishedAt, createdAt and id descending after a restore", async () => {
+    const { sourceId } = await prisma.item.findUniqueOrThrow({ where: { id: "item-d1" }, select: { sourceId: true } });
+    const time = new Date("2026-04-10T08:00:00Z");
+    const later = new Date("2026-04-10T09:00:00Z");
+    await prisma.item.createMany({
+      data: ["a", "b", "d", "e", "c"].map((id) => ({
+        id,
+        sourceId,
+        originalUrl: `https://api.example.com/review/${id}`,
+        canonicalUrl: `https://api.example.com/review/${id}`,
+        urlHash: `review-${id}`,
+        originalTitle: `Review ${id}`,
+        moderationStatus: "filtered" as const,
+        moderationReason: "marketing" as const,
+        publishedAt: id === "a" ? later : time,
+        createdAt: id === "b" ? later : time,
+      })),
+    });
+
+    async function readPage(page: number) {
+      const { items, total } = await listFilteredItems(page, 3, { moderationReason: "marketing" });
+      return { ids: items.map((item) => item.id), total };
+    }
+
+    expect(await readPage(1)).toEqual({ ids: ["a", "b", "e"], total: 5 });
+    expect(await readPage(2)).toEqual({ ids: ["d", "c"], total: 5 });
+
+    await prisma.item.update({ where: { id: "e" }, data: { moderationStatus: "restored" } });
+    expect(await readPage(1)).toEqual({ ids: ["a", "b", "d"], total: 4 });
+    expect(await readPage(2)).toEqual({ ids: ["c"], total: 4 });
+    expect(await readPage(3)).toEqual({ ids: [], total: 4 });
   });
 
   it("lists news sitemap items by createdAt with publishability, order, and limit constraints", async () => {

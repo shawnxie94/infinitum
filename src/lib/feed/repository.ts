@@ -2111,7 +2111,7 @@ export async function listFilteredItems(page = 1, pageSize = 20, filters?: Filte
     prisma.item.findMany({
       where,
       include: { source: true },
-      orderBy: [{ publishedAt: "desc" }, { createdAt: "desc" }],
+      orderBy: [{ publishedAt: "desc" }, { createdAt: "desc" }, { id: "desc" }],
       take: pageSize,
       skip,
     }),
