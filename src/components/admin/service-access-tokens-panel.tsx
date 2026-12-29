@@ -64,6 +64,7 @@ const SCOPE_OPTIONS: ReadonlyArray<{
   { scope: "daily:read", label: "已刊日报", hint: "读取已刊 AI 日报正文与来源" },
   { scope: "quality:read", label: "日报质量", hint: "读取已刊日报单日质量、候选与趋势" },
   { scope: "sources:read", label: "信源统计", hint: "读取启用信源的健康状态与活跃统计" },
+  { scope: "pipeline:summary:read", label: "流水线汇总", hint: "读取运行健康、业务流水与当前积压的脱敏统计" },
 ];
 
 const SCOPE_LABEL_MAP = new Map<string, string>(

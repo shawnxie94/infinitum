@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import {
   ITEM_PROCESSING_RECOVERY_BASE_DELAY_MS,
   ITEM_PROCESSING_RECOVERY_BATCH_SIZE,
@@ -49,47 +50,35 @@ export type RecoveryCandidate = {
   reasons: ItemProcessingRecoveryReason[];
 };
 
-export async function listRecoveryCandidates(now: Date): Promise<RecoveryCandidate[]> {
-  const since = new Date(now.getTime() - ITEM_PROCESSING_RECOVERY_LOOKBACK_MS);
-  const rows = await prisma.item.findMany({
-    where: {
-      NOT: { AND: [{ errorMessage: { not: null } }, { errorMessage: { startsWith: UNDERSTANDING_BLOCKED } }] },
-      moderationStatus: { in: ["allowed", "restored"] },
-      parentItemId: null,
-      updatedAt: { gte: since },
-      processingAttemptCount: { lt: ITEM_PROCESSING_RECOVERY_MAX_ATTEMPTS },
+export const recoveryBaseWhere = {
+  moderationStatus: { in: ["allowed", "restored"] },
+  parentItemId: null,
+  AND: [
+    { OR: [
+      { status: "processed" },
+      { status: "failed", errorMessage: { startsWith: UNDERSTANDING_FAILED } },
+    ] },
+    {
       OR: [
-        { nextProcessingRetryAt: null },
-        { nextProcessingRetryAt: { lte: now } },
-      ],
-      AND: [
-        { OR: [
-          { status: "processed" },
-          { status: "failed", errorMessage: { startsWith: UNDERSTANDING_FAILED } },
-        ] },
+        { summaryStatus: "failed" },
+        { analysisStatus: "failed" },
         {
-          OR: [
-            { summaryStatus: "failed" },
-            { analysisStatus: "failed" },
+          aggregationParseStatus: {
+            in: [...RETRIABLE_AGGREGATION_PARSE_STATUSES],
+          },
+        },
+        {
+          AND: [
+            { analysisStatus: "succeeded" },
+            { isAggregation: false },
             {
-              aggregationParseStatus: {
-                in: [...RETRIABLE_AGGREGATION_PARSE_STATUSES],
-              },
-            },
-            {
-              AND: [
-                { analysisStatus: "succeeded" },
-                { isAggregation: false },
+              OR: [
+                { eventSubject: null },
+                { eventObject: null },
                 {
-                  OR: [
-                    { eventSubject: null },
-                    { eventObject: null },
-                    {
-                      AND: [
-                        { eventAction: null },
-                        { eventType: null },
-                      ],
-                    },
+                  AND: [
+                    { eventAction: null },
+                    { eventType: null },
                   ],
                 },
               ],
@@ -97,44 +86,60 @@ export async function listRecoveryCandidates(now: Date): Promise<RecoveryCandida
           ],
         },
       ],
-      source: {
-        is: {
-          enabled: true,
-          aiParsingEnabled: true,
-        },
-      },
     },
+  ],
+  source: {
+    is: {
+      enabled: true,
+      aiParsingEnabled: true,
+    },
+  },
+} satisfies Prisma.ItemWhereInput;
+
+export const recoverySelect = {
+  id: true,
+  status: true,
+  errorMessage: true,
+  moderationStatus: true,
+  isAggregation: true,
+  aggregationParseStatus: true,
+  processingAttemptCount: true,
+  nextProcessingRetryAt: true,
+  summaryStatus: true,
+  analysisStatus: true,
+  eventType: true,
+  eventSubject: true,
+  eventAction: true,
+  eventObject: true,
+  eventDate: true,
+  _count: {
     select: {
-      id: true,
-      originalTitle: true,
-      clusterId: true,
-      status: true,
-      errorMessage: true,
-      moderationStatus: true,
-      isAggregation: true,
-      aggregationParseStatus: true,
-      processingAttemptCount: true,
-      nextProcessingRetryAt: true,
-      summaryStatus: true,
-      analysisStatus: true,
-      eventType: true,
-      eventSubject: true,
-      eventAction: true,
-      eventObject: true,
-      eventDate: true,
-      _count: {
-        select: {
-          aggregationSplitChildren: true,
-        },
-      },
-      source: {
-        select: {
-          aiParsingEnabled: true,
-          aggregationDetectionEnabled: true,
-          aggregationEnabled: true,
-        },
-      },
+      aggregationSplitChildren: true,
     },
+  },
+  source: {
+    select: {
+      aiParsingEnabled: true,
+      aggregationDetectionEnabled: true,
+      aggregationEnabled: true,
+    },
+  },
+} satisfies Prisma.ItemSelect;
+
+export async function listRecoveryCandidates(now: Date): Promise<RecoveryCandidate[]> {
+  const since = new Date(now.getTime() - ITEM_PROCESSING_RECOVERY_LOOKBACK_MS);
+  const rows = await prisma.item.findMany({
+    where: {
+      ...recoveryBaseWhere,
+      NOT: { AND: [{ errorMessage: { not: null } }, { errorMessage: { startsWith: UNDERSTANDING_BLOCKED } }] },
+      updatedAt: { gte: since },
+      processingAttemptCount: { lt: ITEM_PROCESSING_RECOVERY_MAX_ATTEMPTS },
+      OR: [
+        { nextProcessingRetryAt: null },
+        { nextProcessingRetryAt: { lte: now } },
+      ],
+    },
+    select: { ...recoverySelect, originalTitle: true, clusterId: true },
     orderBy: [
       { updatedAt: "desc" },
       { nextProcessingRetryAt: "asc" },

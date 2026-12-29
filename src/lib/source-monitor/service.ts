@@ -27,7 +27,7 @@ function toIsoString(value: Date | null | undefined) {
   return value?.toISOString() ?? null;
 }
 
-function getInactiveDays(lastItemCreatedAt: Date | null | undefined, now: Date) {
+export function getInactiveDays(lastItemCreatedAt: Date | null | undefined, now: Date) {
   if (!lastItemCreatedAt) {
     return null;
   }
@@ -35,7 +35,7 @@ function getInactiveDays(lastItemCreatedAt: Date | null | undefined, now: Date) 
   return Math.max(0, Math.floor((now.getTime() - lastItemCreatedAt.getTime()) / DAY_MS));
 }
 
-function normalizeSourceHealthStatus(value: string) {
+export function normalizeSourceHealthStatus(value: string) {
   if (value === "healthy" || value === "failed") {
     return value;
   }
@@ -59,24 +59,24 @@ function sortByOldestUpdateFirst(left: SourceMonitorEntry, right: SourceMonitorE
   return left.lastItemCreatedAt.localeCompare(right.lastItemCreatedAt);
 }
 
-function getAttentionReasons(source: SourceMonitorEntry) {
-  const reasons: string[] = [];
-
-  if (source.healthStatus === "failed") {
-    reasons.push(source.healthMessage ? `抓取异常：${source.healthMessage}` : "抓取异常");
-  }
-
-  if (source.healthStatus === "unknown") {
-    reasons.push("尚未完成首次巡检");
-  }
-
-  if (source.itemCount === 0) {
-    reasons.push("尚无入库内容");
-  } else if (source.inactiveDays !== null && source.inactiveDays >= STALE_ATTENTION_DAYS) {
-    reasons.push(`${source.inactiveDays} 天无新增内容`);
-  }
-
+export function sourceAttentionCodes(source: Pick<SourceMonitorEntry, "healthStatus" | "itemCount" | "inactiveDays">) {
+  const reasons: ("failed" | "unchecked" | "empty" | "stale")[] = [];
+  if (source.healthStatus === "failed") reasons.push("failed");
+  if (source.healthStatus === "unknown") reasons.push("unchecked");
+  if (source.itemCount === 0) reasons.push("empty");
+  else if (source.inactiveDays !== null && source.inactiveDays >= STALE_ATTENTION_DAYS) reasons.push("stale");
   return reasons;
+}
+
+function getAttentionReasons(source: SourceMonitorEntry) {
+  return sourceAttentionCodes(source).map((code) => {
+    switch (code) {
+      case "failed": return source.healthMessage ? `抓取异常：${source.healthMessage}` : "抓取异常";
+      case "unchecked": return "尚未完成首次巡检";
+      case "empty": return "尚无入库内容";
+      case "stale": return `${source.inactiveDays} 天无新增内容`;
+    }
+  });
 }
 
 function getAttentionRank(source: SourceMonitorEntry) {

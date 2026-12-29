@@ -3,6 +3,7 @@ export const SERVICE_ACCESS_SCOPES = [
   "daily:read",
   "quality:read",
   "sources:read",
+  "pipeline:summary:read",
 ] as const;
 
 export type ServiceAccessScope = (typeof SERVICE_ACCESS_SCOPES)[number];
@@ -23,6 +24,7 @@ export const MCP_READ_TOOL_NAMES = [
   "get_quality_trend",
   "get_source_stats",
   "get_event_timeline",
+  "get_pipeline_summary",
 ] as const;
 
 export type McpReadToolName = (typeof MCP_READ_TOOL_NAMES)[number];
@@ -36,6 +38,7 @@ export const MCP_TOOL_REQUIRED_SCOPE: Record<McpReadToolName, ServiceAccessScope
   list_daily_candidates: "quality:read",
   get_quality_trend: "quality:read",
   get_source_stats: "sources:read",
+  get_pipeline_summary: "pipeline:summary:read",
 };
 
 export const SERVICE_ACCESS_SCOPE_CATALOG: readonly ServiceAccessScopeMeta[] = [
@@ -62,6 +65,12 @@ export const SERVICE_ACCESS_SCOPE_CATALOG: readonly ServiceAccessScopeMeta[] = [
     label: "信源只读",
     description: "读取启用信源的健康状态与活跃统计",
     tools: ["get_source_stats"],
+  },
+  {
+    scope: "pipeline:summary:read",
+    label: "流水线汇总只读",
+    description: "读取运行健康、业务流水与当前积压的脱敏统计",
+    tools: ["get_pipeline_summary"],
   },
 ] as const;
 

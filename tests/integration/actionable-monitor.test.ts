@@ -1,6 +1,8 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { getActionableMonitorSnapshot } from "@/lib/admin/actionable-monitor";
+import { getPipelineSummaryForService } from "@/lib/service-access/queries";
+import { listClusterReviewCandidates } from "@/lib/clusters/decisions";
 import { prisma } from "@/lib/db";
 
 describe("actionable monitor snapshot", () => {
@@ -171,6 +173,21 @@ describe("actionable monitor snapshot", () => {
       rangeDays: 1,
     });
 
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date(snapshot.generatedAt));
+      const result = await getPipelineSummaryForService({ start: "2026-06-29", end: "2026-06-29" });
+      expect(result.snapshot.adminActionItemsCompatibility).toEqual({
+        window: "rolling_24h", since: snapshot.since, sources: 1, filteredContent: 1,
+        entities: 1, aggregationSplits: 1, clusters: 1, tasks: 1,
+      });
+      expect(result.snapshot.reviewBacklog.filtered.total).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    const original = await listClusterReviewCandidates(1, 1, { since: new Date(snapshot.since) });
+    expect(snapshot.items.find((item) => item.id === "clusters")?.count).toBe(original.total);
     expect(snapshot.rangeDays).toBe(1);
     expect(snapshot.since).toBe("2026-06-29T00:00:00.000Z");
     expect(snapshot.totalCount).toBe(6);

@@ -250,6 +250,8 @@ model Item {
   @@index([parentItemId])
   @@index([nextProcessingRetryAt, status, moderationStatus])
   @@index([aggregationParseStatus, nextProcessingRetryAt])
+  @@index([moderationStatus, updatedAt])
+  @@index([aggregationParseStatus, updatedAt])
   @@map("items")
 }
 
@@ -416,6 +418,7 @@ model ClusterDecision {
   @@index([relation, expiresAt])
   @@index([leftClusterId])
   @@index([rightClusterId])
+  @@index([kind, createdAt])
   @@map("cluster_decisions")
 }
 
@@ -645,6 +648,7 @@ model BackgroundTaskRun {
 
   @@index([status, createdAt])
   @@index([kind, status, createdAt])
+  @@index([startedAt])
   @@map("background_task_runs")
 }
 

@@ -1620,6 +1620,11 @@ async function suppressScanPairAfterAiRejection(left: EntityCandidate, right: En
   });
 }
 
+export const activeEntitySuggestionWhere = {
+  status: "active",
+  reason: { not: "token_overlap" },
+} satisfies Prisma.EntitySuggestionCandidateWhereInput;
+
 export async function listAdminEntitySuggestions(input?: {
   limit?: number | null;
   search?: string | null;
@@ -1635,10 +1640,7 @@ export async function listAdminEntitySuggestions(input?: {
   const search = normalizeEntitySimilarityText(rawSearch);
   const entitySearchWhere = search ? buildEntitySuggestionSearchWhere(rawSearch, search) : null;
   const where: Prisma.EntitySuggestionCandidateWhereInput = {
-    status: "active",
-    reason: {
-      not: "token_overlap",
-    },
+    ...activeEntitySuggestionWhere,
     ...(entitySearchWhere
       ? {
           OR: [

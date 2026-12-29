@@ -1,4 +1,4 @@
-import { listClusterReviewCandidates } from "@/lib/clusters/decisions";
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { getSourceMonitorSnapshot } from "@/lib/source-monitor/service";
 import { listAdminEntitySuggestions } from "@/lib/entities/service";
@@ -63,7 +63,7 @@ function parseStageKeys(value: string | null) {
   }
 }
 
-function hasMissingAiTelemetry(task: {
+export function hasMissingAiTelemetry(task: {
   kind: string;
   progressTotal: number;
   aiCallCountActual: number;
@@ -78,6 +78,40 @@ function hasMissingAiTelemetry(task: {
     : ["ai_call"];
   return stages.some((stage) => expectedStages.includes(stage));
 }
+
+// Match listClusterReviewCandidates, including its inner joins that exclude orphan decisions.
+// The monitor only needs aggregate counts, so avoid loading titles or decision details.
+export async function countClusterReviews(db: Prisma.TransactionClient, since?: Date) {
+  const createdAtFilter = since
+    ? Prisma.sql`AND d."createdAt" >= ${since.getTime()}`
+    : Prisma.empty;
+  const [row] = await db.$queryRaw<{ total: bigint; pairs: bigint }[]>`
+    SELECT COUNT(*) AS total, COUNT(DISTINCT d."pairKey") AS pairs
+    FROM "cluster_decisions" d
+    INNER JOIN "content_clusters" left_cluster ON left_cluster.id = d."leftClusterId"
+    INNER JOIN "content_clusters" right_cluster ON right_cluster.id = d."rightClusterId"
+    WHERE d."kind" = ${"cluster_pair"}
+      AND d."relation" IN (${Prisma.join(["same_event", "uncertain"])})
+      AND d."appliedAt" IS NULL
+      AND d."leftClusterId" IS NOT NULL
+      AND d."rightClusterId" IS NOT NULL
+      ${createdAtFilter}
+  `;
+  return { total: Number(row.total), distinctPairs: Number(row.pairs) };
+}
+
+export const priorityEntityWhere = {
+  status: "active",
+  confidence: { gte: AUTO_ENTITY_CONFIDENCE_THRESHOLD },
+  affectedItemCount: { gte: MIN_ENTITY_SUGGESTION_AFFECTED_COUNT },
+};
+
+export const splitReviewWhere = {
+  isAggregation: true,
+  aggregationParseStatus: { in: ["detected", "parsed", "failed"] },
+};
+
+export const issueTaskStatuses = ["failed", "partial"] as const;
 
 export async function getActionableMonitorSnapshot(
   now = new Date(),
@@ -105,31 +139,20 @@ export async function getActionableMonitorSnapshot(
     }),
     listAdminEntitySuggestions({ page: 1, pageSize: 1, sort: "confidence_desc" }),
     prisma.entitySuggestionCandidate.count({
-      where: {
-        status: "active",
-        confidence: {
-          gte: AUTO_ENTITY_CONFIDENCE_THRESHOLD,
-        },
-        affectedItemCount: {
-          gte: MIN_ENTITY_SUGGESTION_AFFECTED_COUNT,
-        },
-      },
+      where: priorityEntityWhere,
     }),
-    listClusterReviewCandidates(1, 1, { since }),
+    countClusterReviews(prisma, since),
     prisma.item.groupBy({
       by: ["aggregationParseStatus"],
       where: {
-        isAggregation: true,
-        aggregationParseStatus: {
-          in: ["detected", "parsed", "failed"],
-        },
+        ...splitReviewWhere,
         updatedAt: { gte: since },
       },
       _count: { id: true },
     }),
     prisma.backgroundTaskRun.count({
       where: {
-        status: { in: ["failed", "partial"] },
+        status: { in: [...issueTaskStatuses] },
         startedAt: { gte: since },
       },
     }),

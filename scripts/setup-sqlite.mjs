@@ -40,8 +40,11 @@ function loadSchemaSql() {
   return readFileSync(prebuiltSchemaSqlPath, "utf8");
 }
 
+const pipelineIndexes = /^CREATE INDEX "(?:items_(?:moderationStatus|aggregationParseStatus)_updatedAt|background_task_runs_startedAt|cluster_decisions_kind_createdAt)_idx".*;$/gm;
+
 function makeSqliteSchemaIdempotent(sql) {
   return sql
+    .replace(pipelineIndexes, "")
     .replace(/^CREATE INDEX "content_clusters_status_latestCreatedAt_idx".*;\n?/gm, "")
     .replace(/^CREATE INDEX "content_clusters_status_earliestCreatedAt_idx".*;\n?/gm, "")
     .replace(/^CREATE INDEX "content_clusters_status_displayQualityScore_idx".*;\n?/gm, "")
@@ -1077,13 +1080,20 @@ try {
     || (tableExists("content_clusters") && tableColumnExists("content_clusters", "feedTagsJson"))
   );
 
-  const sql = `${sqliteRuntimePragmas}\n${makeSqliteSchemaIdempotent(loadSchemaSql())}\n${sqliteRuntimePragmas}\n`;
+  const schema = loadSchemaSql();
+  const sql = `${sqliteRuntimePragmas}\n${makeSqliteSchemaIdempotent(schema)}\n${sqliteRuntimePragmas}\n`;
   runSqlite([dbPath], {
     input: sql,
   });
   dropLegacyCuratorPreferenceTables();
   dropClusterDecisionPromptHashColumn();
   applyAdditiveSchemaUpgrades();
+  const deferred = schema.match(pipelineIndexes) ?? [];
+  if (deferred.length) {
+    runSqlite([dbPath], {
+      input: deferred.join("\n").replace(/^CREATE INDEX /gm, "CREATE INDEX IF NOT EXISTS "),
+    });
+  }
   migrateProcessingWindowDays();
   if (shouldBackfillEntities) {
     applyEntityItemBackfill();

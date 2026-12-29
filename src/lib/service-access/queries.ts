@@ -3,7 +3,8 @@ import { z } from "zod";
 
 import { areEquivalentContentUrls } from "@/lib/aggregation/persist";
 import { normalizeDailyReportContent } from "@/lib/daily-report/content";
-import { getTodayDailyReportDate, normalizeDailyReportDate } from "@/lib/daily-report/date";
+import { readPipelineSummary } from "./pipeline-summary";
+import { getDailyReportDateRange, getTodayDailyReportDate, normalizeDailyReportDate } from "@/lib/daily-report/date";
 import { buildDailyReportExportMarkdown } from "@/lib/daily-report/export";
 import type { QualityEvidence, buildQualityTrace } from "@/lib/daily-report/quality-trace";
 import { getPublishedDailyReportForDigest } from "@/lib/daily-report/repository";
@@ -2005,4 +2006,23 @@ export async function getEventTimelineForService(
       relation: "cited_in_published_daily" as const,
     })),
   };
+}
+
+export const getPipelineSummaryInputSchema = z.object({
+  start: z.string().regex(YYYY_MM_DD_REGEX),
+  end: z.string().regex(YYYY_MM_DD_REGEX),
+  groupBy: z.enum(["none", "day"]).default("none"),
+}).strict();
+
+export async function getPipelineSummaryForService(input: unknown) {
+  const parsed = getPipelineSummaryInputSchema.safeParse(input);
+  if (!parsed.success) throw new ServiceQueryError("需要 start、end（YYYY-MM-DD），groupBy 仅支持 none 或 day。");
+  const { start, end, groupBy } = parsed.data;
+  const rangeStart = getDailyReportDateRange(validateStrictDate(start, "start")).start;
+  const rangeEndExclusive = getDailyReportDateRange(validateStrictDate(end, "end")).end;
+  const dayCount = (rangeEndExclusive.getTime() - rangeStart.getTime()) / DAY_MS;
+  if (dayCount < 1 || dayCount > 31 || end >= getTodayDailyReportDate()) {
+    throw new ServiceQueryError("仅支持连续 1–31 个已结束的上海自然日。");
+  }
+  return readPipelineSummary({ start, end, groupBy, rangeStart, rangeEndExclusive, dayCount });
 }

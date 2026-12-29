@@ -23,6 +23,7 @@
 | `daily:read` | 已刊 AI 日报只读 | `get_daily_report` | `GET /api/bot/daily-report` |
 | `quality:read` | 已刊日报质量、候选（含跨日）与趋势只读 | `get_daily_quality`、`list_daily_candidates`、`get_quality_trend` | `GET /api/bot/quality/daily`、`GET /api/bot/quality/candidates`、`GET /api/bot/quality/trend` |
 | `sources:read` | 启用信源健康与活跃统计只读 | `get_source_stats` | `GET /api/bot/sources/stats` |
+| `pipeline:summary:read` | 流水线脱敏统计只读 | `get_pipeline_summary` | `GET /api/bot/pipeline/summary` |
 
 3. 选择有效期（7 / 30 / 90 / 180 / 365 天、自定义日期或长期有效），创建后立即复制保存明文。
 4. 如需回收权限或清理已过期令牌，在列表中点击对应令牌的 **删除**，删除后将从列表隐藏；生效中的令牌会立即失效且不可恢复（服务端保留撤销记录用于鉴权拒绝）。
@@ -88,6 +89,16 @@ curl -sS -H "Authorization: Bearer ${INFINITUM_SERVICE_TOKEN}" \
 6. `get_quality_trend`（`quality:read`）：按日期窗口（最多 180 天）聚合已刊日报质量指标，先累计分子分母再算比率，返回 `knownDays` 与 `untrackedDays`。
 7. `get_source_stats`（`sources:read`）：数据库侧过滤、稳定排序与物理分页返回启用信源的健康状态与活跃统计（无入库内容时 `inactiveDays` 为 `null`），不暴露 `rssUrl` 与内部错误信息。
 8. `get_event_timeline`（`news:read`）：按 `clusterId` 或 `itemId` 返回活跃事件簇的成员文章时间线（标明 `published_at` 与 `captured_at`），以及数据库中可证实的 `follow_up` 关联与已刊日报引用记录。
+9. `get_pipeline_summary`（`pipeline:summary:read`）独立授权，既有权限不包含该工具。
+
+#### 流水线汇总
+
+`GET /api/bot/pipeline/summary?start=2026-01-01&end=2026-01-07&groupBy=day` 与 MCP 使用相同参数。起止日必填，格式为 `YYYY-MM-DD`，含首尾共 1–31 个已结束的上海自然日。按东八区零点左闭右开取数，响应时间戳使用 UTC ISO 格式。`groupBy` 默认为 `none`，传 `day` 时按日升序补齐空日。
+
+- `health` 统计运行健康。任务和抓取按启动时间，未启动任务按创建时间只计排除数。阶段耗时按同类任务计算，分位数取最近秩，并发阶段不可相加为墙钟时间。抓取失败数累计源和条目失败。AI 回执按创建时间统计，估算含混合用量，缺失用量不补零。任务级遥测单列。
+- `pipeline` 统计入库批次当前审核态、普通条目的初筛记录、采集时间线、现存拆分链接和决策。归组和合并判定按创建时间，处置按应用时间，实体建议处置按更新时间。缺少历史证据的指标返回 `null` 和原因。
+- `snapshot` 仅表示 `asOf` 时的全龄队列和积压，不进入日桶。补偿按当前重试资格分列。后台六卡兼容统计中，信源和实体为当前值，其余使用滚动 24 小时。优先合并沿用后台独立条件，含关键词重叠候选。
+- 仅输出计数、耗时、受控类别和口径。未知值归入 `other` 或 `unknown`，不输出文章、信源名称、链接、模型响应、错误原文或凭据。
 
 ### 客户端接入示例（安全占位）
 

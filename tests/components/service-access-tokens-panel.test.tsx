@@ -171,6 +171,8 @@ describe("ServiceAccessTokensPanel", () => {
     expect(within(createDialog).queryByText("news:read")).not.toBeInTheDocument();
     await user.type(callerField, "digest-sync");
     await user.type(within(createDialog).getByLabelText("名称"), "资讯同步");
+    expect(within(createDialog).getByLabelText("流水线汇总")).not.toBeChecked();
+    expect(within(createDialog).getAllByRole("checkbox").filter((box) => (box as HTMLInputElement).checked)).toHaveLength(0);
     await user.click(within(createDialog).getByLabelText("资讯与速览"));
     await user.click(within(createDialog).getByRole("button", { name: "创建" }));
 

@@ -4,6 +4,8 @@ import { ErrorCode, McpError, type ToolAnnotations } from "@modelcontextprotocol
 import { z } from "zod";
 
 import {
+  getPipelineSummaryForService,
+  getPipelineSummaryInputSchema,
   getBriefingForService,
   getBriefingInputSchema,
   getDailyQualityForService,
@@ -245,6 +247,19 @@ export function createAuthorizedMcpServer(context: {
       },
       async (args) =>
         wrapReadTool("get_source_stats", () => getSourceStatsForService(args)),
+    );
+  }
+
+  if (canUse("get_pipeline_summary")) {
+    server.registerTool(
+      "get_pipeline_summary",
+      {
+        title: "流水线汇总",
+        description: "查询连续 1–31 个已结束上海自然日的运行和业务统计，附当前积压快照。",
+        inputSchema: getPipelineSummaryInputSchema,
+        annotations: READ_ONLY_TOOL_ANNOTATIONS,
+      },
+      async (args) => wrapReadTool("get_pipeline_summary", () => getPipelineSummaryForService(args)),
     );
   }
 

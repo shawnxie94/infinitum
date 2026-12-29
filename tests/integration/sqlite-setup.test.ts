@@ -52,6 +52,17 @@ afterEach(() => {
   }
 });
 
+const pipelineIndexes = [
+  "background_task_runs_startedAt_idx", "items_moderationStatus_updatedAt_idx",
+  "items_aggregationParseStatus_updatedAt_idx", "cluster_decisions_kind_createdAt_idx",
+];
+
+function expectPipelineIndexes(dbPath: string) {
+  for (const index of pipelineIndexes) {
+    expect(runSqlite(dbPath, `SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='${index}'`)).toBe("1");
+  }
+}
+
 describe("sqlite setup", () => {
   it("adds nullable recovery columns before creating the receipt index on legacy databases", () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "infinitum-receipt-"));
@@ -88,6 +99,11 @@ describe("sqlite setup", () => {
       encoding: "utf8",
     });
 
+    expectPipelineIndexes(dbPath);
+    for (let pass = 0; pass < 2; pass++) {
+      execFileSync("node", ["scripts/setup-sqlite.mjs", dbPath]);
+      expectPipelineIndexes(dbPath);
+    }
     expect(runSqlite(dbPath, `SELECT COUNT(*) FROM "sqlite_master" WHERE type = 'table' AND name = 'items'`)).toBe("1");
     expect(runSqlite(dbPath, `SELECT COUNT(*) FROM "sqlite_master" WHERE type = 'table' AND name = 'items_fts'`)).toBe("1");
     expect(runSqlite(dbPath, `SELECT COUNT(*) FROM "sqlite_master" WHERE type = 'table' AND name = '_prisma_migrations'`)).toBe("0");
@@ -614,6 +630,7 @@ describe("sqlite setup", () => {
       `,
     );
 
+    runSqlite(dbPath, pipelineIndexes.map((index) => `DROP INDEX IF EXISTS "${index}";`).join("\n"));
     const snapshotBefore = snapshotProtectedData(dbPath);
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -625,6 +642,8 @@ describe("sqlite setup", () => {
       expect(runSqlite(dbPath, `SELECT COUNT(*) FROM "sqlite_master" WHERE type = 'table' AND name IN ('briefing_preference_configs', 'briefing_preference_suggestions', 'curator_behavior_events', 'curator_behavior_dimensions')`)).toBe("0");
       expect(runSqlite(dbPath, "PRAGMA foreign_key_check")).toBe("");
       // 内容级一致：不只是行数，快照包含受保护行的关键字段值。
+      expectPipelineIndexes(dbPath);
+      expect(runSqlite(dbPath, `SELECT COUNT(*) FROM items_fts WHERE rowid=(SELECT rowid FROM items WHERE id='item-legacy')`)).toBe("1");
       expect(snapshotProtectedData(dbPath)).toBe(snapshotBefore);
       expect(runSqlite(dbPath, `SELECT COUNT(*) FROM "sources" WHERE "id" = 'source-legacy'`)).toBe("1");
       expect(runSqlite(dbPath, `SELECT COUNT(*) FROM "items" WHERE "id" = 'item-legacy' AND "status" = 'filtered' AND "moderationStatus" = 'filtered'`)).toBe("1");

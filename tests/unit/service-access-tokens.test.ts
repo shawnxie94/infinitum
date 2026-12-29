@@ -46,6 +46,8 @@ describe("service access token primitives & HTTP security guards", () => {
       "list_daily_candidates",
       "get_quality_trend",
     ]);
+    expect(getAuthorizedMcpTools(["pipeline:summary:read"])).toEqual(["get_pipeline_summary"]);
+    expect(getAuthorizedMcpTools(["news:read", "daily:read", "quality:read", "sources:read"])).toHaveLength(8);
     expect(getAuthorizedMcpTools(["daily:read"])).toEqual(["get_daily_report"]);
     expect(getAuthorizedMcpTools(["sources:read"])).toEqual(["get_source_stats"]);
     expect(getAuthorizedMcpTools(["news:read"])).toEqual([

@@ -339,6 +339,24 @@ describe("MCP Streamable HTTP Real SDK Interoperability", () => {
     return { client, transport };
   }
 
+  it("exposes just the read-only pipeline summary for its dedicated scope", async () => {
+    const { plaintextToken } = await createServiceAccessToken({
+      caller: "pipeline", name: "pipeline", scopes: ["pipeline:summary:read"],
+    });
+    const { client, transport } = createSdkClient(plaintextToken);
+    await client.connect(transport);
+    try {
+      const { tools } = await client.listTools();
+      expect(tools.map((tool) => tool.name)).toEqual(["get_pipeline_summary"]);
+      expect(tools[0].annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false });
+      const result = await client.callTool({ name: tools[0].name, arguments: { start: "2024-02-29", end: "2024-02-29", groupBy: "day" } });
+      expect(result.structuredContent).toMatchObject({ dayCount: 1, buckets: [{ date: "2024-02-29" }] });
+      expect((await client.callTool({ name: tools[0].name, arguments: { start: "2024-02-29", end: "2024-02-28" } })).isError).toBe(true);
+    } finally {
+      await client.close();
+    }
+  });
+
   it("negotiates protocol via real MCP SDK, discovers scope-filtered tools, invokes all 8 tools, and matches Protected Bot REST payloads", async () => {
     const { plaintextToken: fullToken } = await createServiceAccessToken({
       caller: "synthetic-mcp-full",

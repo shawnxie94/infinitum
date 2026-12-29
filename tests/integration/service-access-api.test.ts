@@ -4,6 +4,7 @@ import { GET as adminListTokens, POST as adminCreateToken } from "@/app/api/admi
 import { POST as adminRevokeToken } from "@/app/api/admin/settings/access-tokens/[id]/revoke/route";
 import { GET as adminSettingsGet } from "@/app/api/admin/settings/route";
 import { GET as adminQualityDailyGet } from "@/app/api/admin/quality/daily/route";
+import { GET as pipelineGet } from "@/app/api/bot/pipeline/summary/route";
 import { GET as botBriefingGet } from "@/app/api/bot/briefing/route";
 import { GET as botDailyReportGet } from "@/app/api/bot/daily-report/route";
 import { GET as botDigestGet } from "@/app/api/bot/digest/route";
@@ -95,6 +96,25 @@ describe("Service Access Token & Protected Bot Read-Only REST APIs", () => {
     invalidateDailyReportCache();
     invalidateEventBriefingCache();
     invalidateFeedCache();
+  });
+
+  it("requires independent pipeline access and rejects invalid ranges without caching", async () => {
+    const request = (token: string, params = "start=2024-01-01&end=2024-01-01") =>
+      pipelineGet(new Request("http://localhost/api/bot/pipeline/summary?" + params, {
+        headers: { authorization: "Bearer " + token },
+      }));
+    const legacy = await createServiceAccessToken({ caller: "previous", name: "original",
+      scopes: ["news:read", "daily:read", "quality:read", "sources:read"] });
+    expect((await request(legacy.plaintextToken)).status).toBe(403);
+    const { plaintextToken } = await createServiceAccessToken({ caller: "pipeline", name: "summary", scopes: ["pipeline:summary:read"] });
+    for (const params of ["", "start=2024-01-01&end=2024-02-01", "start=2024-02-30&end=2024-03-01",
+      "start=2024-01-01&end=2024-01-01&groupBy=", "start=2024-01-01&end=2024-01-01&groupBy=day&groupBy=none"]) {
+      expect((await request(plaintextToken, params)).status).toBe(400);
+    }
+    const response = await request(plaintextToken);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toContain("no-store");
+    expect(await response.json()).toMatchObject({ dayCount: 1, buckets: [], groupBy: "none" });
   });
 
   it("manages service tokens via admin session only, isolates service tokens from admin routes, and never leaks plaintext or hashes", async () => {
