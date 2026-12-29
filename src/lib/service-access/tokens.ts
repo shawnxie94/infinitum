@@ -262,16 +262,15 @@ function buildStatusWhere(status: string | null | undefined, now: Date): Prisma.
       OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
     };
   }
-  if (status === "revoked") {
-    return { revokedAt: { not: null } };
-  }
   if (status === "expired") {
     return {
       revokedAt: null,
       expiresAt: { lte: now },
     };
   }
-  return {};
+  return {
+    revokedAt: null,
+  };
 }
 
 function buildOrderBy(sort: string | null | undefined): Prisma.ServiceAccessTokenOrderByWithRelationInput[] {
@@ -298,11 +297,31 @@ export async function listServiceAccessTokens(input: ListServiceAccessTokensInpu
     throw new ServiceTokenValidationError("搜索关键词过长。");
   }
 
-  const whereClauses: Prisma.ServiceAccessTokenWhereInput[] = [];
-  const statusWhere = buildStatusWhere(input.status, now);
-  if (Object.keys(statusWhere).length > 0) {
-    whereClauses.push(statusWhere);
+  // Revoked (soft-deleted) tokens are always hidden from list views; keep status=revoked compatible by returning empty.
+  if (input.status === "revoked") {
+    const [activeCount, expiredCount] = await prisma.$transaction([
+      prisma.serviceAccessToken.count({ where: buildStatusWhere("active", now) }),
+      prisma.serviceAccessToken.count({ where: buildStatusWhere("expired", now) }),
+    ]);
+
+    return {
+      tokens: [] as ServiceAccessTokenDTO[],
+      pagination: {
+        page: 1,
+        pageSize,
+        total: 0,
+        totalPages: 1,
+      },
+      summary: {
+        total: activeCount + expiredCount,
+        active: activeCount,
+        revoked: 0,
+        expired: expiredCount,
+      },
+    };
   }
+
+  const whereClauses: Prisma.ServiceAccessTokenWhereInput[] = [buildStatusWhere(input.status, now)];
   if (caller) {
     whereClauses.push({ caller });
   }
@@ -316,16 +335,14 @@ export async function listServiceAccessTokens(input: ListServiceAccessTokensInpu
     });
   }
   const where: Prisma.ServiceAccessTokenWhereInput =
-    whereClauses.length > 0 ? { AND: whereClauses } : {};
+    whereClauses.length === 1 ? whereClauses[0]! : { AND: whereClauses };
 
   const orderBy = buildOrderBy(input.sort);
 
-  const [total, activeCount, revokedCount, expiredCount, totalAll] = await prisma.$transaction([
+  const [total, activeCount, expiredCount] = await prisma.$transaction([
     prisma.serviceAccessToken.count({ where }),
     prisma.serviceAccessToken.count({ where: buildStatusWhere("active", now) }),
-    prisma.serviceAccessToken.count({ where: buildStatusWhere("revoked", now) }),
     prisma.serviceAccessToken.count({ where: buildStatusWhere("expired", now) }),
-    prisma.serviceAccessToken.count(),
   ]);
 
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
@@ -360,9 +377,9 @@ export async function listServiceAccessTokens(input: ListServiceAccessTokensInpu
       totalPages,
     },
     summary: {
-      total: totalAll,
+      total: activeCount + expiredCount,
       active: activeCount,
-      revoked: revokedCount,
+      revoked: 0,
       expired: expiredCount,
     },
   };

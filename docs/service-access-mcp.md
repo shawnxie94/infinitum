@@ -10,7 +10,7 @@
 - **禁止明文泄露**：令牌**必须**通过 `Authorization: Bearer <TOKEN>` 请求头传递，禁止放在 URL 查询参数（服务端会直接拒绝 `400`）、日志、仓库、工单或未打码截图中。
 - **禁止共享缓存**：所有令牌管理接口、受保护的 Bot 只读 REST 和 `/mcp` 响应均强制返回 `Cache-Control: private, no-store, max-age=0` 与 `Vary: Authorization, Origin`（或 `Vary: Cookie`）。
 
-## 2. 创建与撤销令牌
+## 2. 创建与删除令牌
 
 登录管理后台，进入 **设置 → 访问令牌**（`/admin?tab=settings&section=access-tokens`）：
 
@@ -25,7 +25,7 @@
 | `sources:read` | 启用信源健康与活跃统计只读 | `get_source_stats` | `GET /api/bot/sources/stats` |
 
 3. 选择有效期（7 / 30 / 90 / 180 / 365 天、自定义日期或长期有效），创建后立即复制保存明文。
-4. 如需回收权限，在列表中点击对应令牌的 **撤销**，撤销后立即生效且不可恢复。
+4. 如需回收权限或清理已过期令牌，在列表中点击对应令牌的 **删除**，删除后将从列表隐藏；生效中的令牌会立即失效且不可恢复（服务端保留撤销记录用于鉴权拒绝）。
 
 ## 3. 受保护的 Bot 只读 REST 接口
 

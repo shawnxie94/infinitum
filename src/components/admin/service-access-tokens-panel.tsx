@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { checkboxInputClassName } from "@/components/admin/admin-settings-panel.helpers";
 import { Button } from "@/components/ui/button";
@@ -73,7 +73,6 @@ const SCOPE_LABEL_MAP = new Map<string, string>(
 const STATUS_OPTIONS = [
   { value: "all", label: "全部状态" },
   { value: "active", label: "生效中" },
-  { value: "revoked", label: "已撤销" },
   { value: "expired", label: "已过期" },
 ];
 
@@ -184,9 +183,12 @@ export function ServiceAccessTokensPanel() {
   const [revealPlaintext, setRevealPlaintext] = useState(false);
   const [copied, setCopied] = useState(false);
 
-  // On-demand detail & revoke modal state
+  // On-demand detail & delete modal state
   const [detailTarget, setDetailTarget] = useState<ServiceAccessTokenDTO | null>(null);
-  const [revokeTarget, setRevokeTarget] = useState<ServiceAccessTokenDTO | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<ServiceAccessTokenDTO | null>(null);
+
+  const loadSeqRef = useRef(0);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   const hasFilters = Boolean(searchInput.trim() || statusFilter !== "all" || sort !== "created_desc");
 
@@ -204,6 +206,11 @@ export function ServiceAccessTokensPanel() {
   }, [searchInput, appliedSearch]);
 
   const loadTokens = useCallback(async () => {
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    const seq = ++loadSeqRef.current;
+
     setIsLoading(true);
     setErrorMessage(null);
     try {
@@ -220,7 +227,11 @@ export function ServiceAccessTokensPanel() {
       }
       const data = await requestJson<TokenListResponse>(
         `/api/admin/settings/access-tokens?${params.toString()}`,
+        { signal: controller.signal },
       );
+      if (seq !== loadSeqRef.current) {
+        return;
+      }
       setTokens(data.tokens);
       setTotal(data.pagination.total);
       setTotalPages(data.pagination.totalPages);
@@ -228,15 +239,26 @@ export function ServiceAccessTokensPanel() {
         setPage(data.pagination.page);
       }
     } catch (error) {
+      if (controller.signal.aborted || seq !== loadSeqRef.current) {
+        return;
+      }
       setErrorMessage(error instanceof Error ? error.message : "加载访问令牌失败");
     } finally {
-      setIsLoading(false);
+      if (seq === loadSeqRef.current) {
+        setIsLoading(false);
+      }
     }
   }, [appliedSearch, page, pageSize, sort, statusFilter]);
 
   useEffect(() => {
     void loadTokens();
   }, [loadTokens]);
+
+  useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort();
+    };
+  }, []);
 
   const handleClearFilters = () => {
     setSearchInput("");
@@ -301,8 +323,11 @@ export function ServiceAccessTokensPanel() {
       setRevealPlaintext(false);
       setCopied(false);
       showToast("访问令牌已创建。", "success");
-      setPage(1);
-      await loadTokens();
+      if (page !== 1) {
+        setPage(1);
+      } else {
+        await loadTokens();
+      }
     } catch (error) {
       showToast(error instanceof Error ? error.message : "创建访问令牌失败", "error");
     } finally {
@@ -327,19 +352,30 @@ export function ServiceAccessTokensPanel() {
     setCopied(false);
   };
 
-  const handleConfirmRevoke = async () => {
-    if (!revokeTarget) return;
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    const target = deleteTarget;
+    const shouldStepBackPage = tokens.length <= 1 && page > 1;
     setIsBusy(true);
+    abortControllerRef.current?.abort();
+    loadSeqRef.current += 1;
     try {
-      await requestJson(`/api/admin/settings/access-tokens/${encodeURIComponent(revokeTarget.id)}/revoke`, {
+      await requestJson(`/api/admin/settings/access-tokens/${encodeURIComponent(target.id)}/revoke`, {
         method: "POST",
       });
-      setRevokeTarget(null);
-      setDetailTarget(null);
-      showToast("令牌已撤销并立即失效。", "success");
-      await loadTokens();
+      setDeleteTarget(null);
+      setDetailTarget((current) => (current?.id === target.id ? null : current));
+      showToast(
+        target.status === "expired" ? "已删除过期令牌。" : "令牌已删除并立即失效。",
+        "success",
+      );
+      if (shouldStepBackPage) {
+        setPage(page - 1);
+      } else {
+        await loadTokens();
+      }
     } catch (error) {
-      showToast(error instanceof Error ? error.message : "撤销令牌失败", "error");
+      showToast(error instanceof Error ? error.message : "删除令牌失败", "error");
     } finally {
       setIsBusy(false);
     }
@@ -477,15 +513,15 @@ export function ServiceAccessTokensPanel() {
                     >
                       <IconEye className="h-4 w-4" />
                     </IconButton>
-                    {item.status === "active" ? (
+                    {item.status !== "revoked" ? (
                       <IconButton
                         variant="secondary"
                         size="sm"
-                        title="撤销"
-                        aria-label={`撤销令牌：${item.name}`}
+                        title="删除"
+                        aria-label={`删除令牌：${item.name}`}
                         className="!text-[var(--danger-ink)] hover:!bg-[var(--danger-surface)] hover:!text-[var(--danger-ink)]"
                         disabled={isBusy}
-                        onClick={() => setRevokeTarget(item)}
+                        onClick={() => setDeleteTarget(item)}
                       >
                         <IconTrash className="h-4 w-4" />
                       </IconButton>
@@ -664,7 +700,7 @@ export function ServiceAccessTokensPanel() {
         widthClassName="max-w-lg"
         footer={
           <div className="flex justify-end gap-2">
-            {detailTarget?.status === "active" ? (
+            {detailTarget && detailTarget.status !== "revoked" ? (
               <Button
                 type="button"
                 variant="secondary"
@@ -674,11 +710,11 @@ export function ServiceAccessTokensPanel() {
                   const target = detailTarget;
                   setDetailTarget(null);
                   if (target) {
-                    setRevokeTarget(target);
+                    setDeleteTarget(target);
                   }
                 }}
               >
-                撤销令牌
+                删除令牌
               </Button>
             ) : null}
             <Button type="button" variant="secondary" onClick={() => setDetailTarget(null)}>
@@ -738,20 +774,14 @@ export function ServiceAccessTokensPanel() {
                 {detailTarget.lastUsedAt ? formatDateTime(detailTarget.lastUsedAt) : "未使用"}
               </dd>
             </div>
-            {detailTarget.revokedAt ? (
-              <div>
-                <dt className="text-[var(--text-2)]">撤销时间</dt>
-                <dd className="mt-0.5 text-[var(--foreground)]">{formatDateTime(detailTarget.revokedAt)}</dd>
-              </div>
-            ) : null}
           </dl>
         ) : null}
       </ModalShell>
 
       <ModalShell
-        isOpen={Boolean(revokeTarget)}
-        onClose={() => !isBusy && setRevokeTarget(null)}
-        title="确认撤销令牌"
+        isOpen={Boolean(deleteTarget)}
+        onClose={() => !isBusy && setDeleteTarget(null)}
+        title="确认删除令牌"
         widthClassName="max-w-lg"
         footer={
           <div className="flex justify-end gap-2">
@@ -759,7 +789,7 @@ export function ServiceAccessTokensPanel() {
               type="button"
               variant="secondary"
               disabled={isBusy}
-              onClick={() => setRevokeTarget(null)}
+              onClick={() => setDeleteTarget(null)}
             >
               取消
             </Button>
@@ -768,25 +798,31 @@ export function ServiceAccessTokensPanel() {
               variant="secondary"
               className="!border-[#991b1b] !bg-[#b91c1c] !text-white hover:!border-[#7f1d1d] hover:!bg-[#991b1b] hover:!text-white active:!bg-[#7f1d1d] focus-visible:!ring-2 focus-visible:!ring-[#ef4444] focus-visible:!ring-offset-2 focus-visible:!ring-offset-[var(--surface)]"
               disabled={isBusy}
-              onClick={() => void handleConfirmRevoke()}
+              onClick={() => void handleConfirmDelete()}
             >
-              确认撤销
+              确认删除
             </Button>
           </div>
         }
       >
-        {revokeTarget ? (
+        {deleteTarget ? (
           <div className="space-y-3 text-sm">
             <p className="text-[var(--foreground)]">
-              即将撤销「{revokeTarget.name}」
-              {revokeTarget.caller.trim() !== revokeTarget.name.trim()
-                ? `（${revokeTarget.caller}）`
+              即将删除「{deleteTarget.name}」
+              {deleteTarget.caller.trim() !== deleteTarget.name.trim()
+                ? `（${deleteTarget.caller}）`
                 : ""}
               。
             </p>
-            <p className="rounded-sm border border-[color:var(--danger-line)] bg-[var(--danger-surface)] px-3 py-2 text-[var(--danger-ink)]">
-              撤销后立即失效，使用该令牌的请求将被拒绝。
-            </p>
+            {deleteTarget.status === "expired" ? (
+              <p className="rounded-sm border border-[color:var(--line)] bg-[var(--surface-muted)] px-3 py-2 text-[var(--text-2)]">
+                该令牌已过期，删除后将从列表中移除且不可恢复。
+              </p>
+            ) : (
+              <p className="rounded-sm border border-[color:var(--danger-line)] bg-[var(--danger-surface)] px-3 py-2 text-[var(--danger-ink)]">
+                删除后令牌将立即失效，使用该令牌的请求将被拒绝。
+              </p>
+            )}
           </div>
         ) : null}
       </ModalShell>

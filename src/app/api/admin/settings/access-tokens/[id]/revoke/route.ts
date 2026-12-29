@@ -22,7 +22,7 @@ export async function POST(
 
     return Response.json({ token }, { headers: ADMIN_PRIVATE_HEADERS });
   } catch (error) {
-    const res = adminErrorResponse(error, 400, "撤销服务访问令牌失败");
+    const res = adminErrorResponse(error, 400, "删除服务访问令牌失败");
     return new Response(res.body, {
       status: res.status,
       headers: {

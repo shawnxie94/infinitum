@@ -1087,6 +1087,9 @@ model ServiceAccessToken {
   updatedAt   DateTime  @updatedAt
 
   @@index([caller, createdAt, id])
+  @@index([revokedAt, createdAt, id])
+  @@index([revokedAt, expiresAt, id])
+  @@index([revokedAt, lastUsedAt, id])
   @@index([revokedAt, expiresAt, createdAt, id])
   @@index([createdAt, id])
   @@index([expiresAt, id])

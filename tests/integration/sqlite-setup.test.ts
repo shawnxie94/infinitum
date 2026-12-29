@@ -1218,19 +1218,22 @@ describe("sqlite setup", () => {
         `SELECT COUNT(*) FROM "sqlite_master" WHERE type = 'index' AND name IN (
           'service_access_tokens_tokenHash_key',
           'service_access_tokens_caller_createdAt_id_idx',
+          'service_access_tokens_revokedAt_createdAt_id_idx',
+          'service_access_tokens_revokedAt_expiresAt_id_idx',
+          'service_access_tokens_revokedAt_lastUsedAt_id_idx',
           'service_access_tokens_revokedAt_expiresAt_createdAt_id_idx',
           'service_access_tokens_createdAt_id_idx',
           'service_access_tokens_expiresAt_id_idx',
           'service_access_tokens_lastUsedAt_id_idx'
         )`,
       ),
-    ).toBe("6");
+    ).toBe("9");
 
     const freshSortPlan = runSqlite(
       freshDbPath,
-      `EXPLAIN QUERY PLAN SELECT "id", "createdAt" FROM "service_access_tokens" ORDER BY "createdAt" DESC, "id" DESC LIMIT 20 OFFSET 0;`,
+      `EXPLAIN QUERY PLAN SELECT "id", "createdAt" FROM "service_access_tokens" WHERE "revokedAt" IS NULL ORDER BY "createdAt" DESC, "id" DESC LIMIT 20 OFFSET 0;`,
     );
-    expect(freshSortPlan).toContain("service_access_tokens_createdAt_id_idx");
+    expect(freshSortPlan).toContain("service_access_tokens_revokedAt_createdAt_id_idx");
     expect(freshSortPlan).not.toContain("TEMP B-TREE");
 
     // 2. Legacy DB without service_access_tokens table + existing business data
@@ -1260,13 +1263,16 @@ describe("sqlite setup", () => {
         `SELECT COUNT(*) FROM "sqlite_master" WHERE type = 'index' AND name IN (
           'service_access_tokens_tokenHash_key',
           'service_access_tokens_caller_createdAt_id_idx',
+          'service_access_tokens_revokedAt_createdAt_id_idx',
+          'service_access_tokens_revokedAt_expiresAt_id_idx',
+          'service_access_tokens_revokedAt_lastUsedAt_id_idx',
           'service_access_tokens_revokedAt_expiresAt_createdAt_id_idx',
           'service_access_tokens_createdAt_id_idx',
           'service_access_tokens_expiresAt_id_idx',
           'service_access_tokens_lastUsedAt_id_idx'
         )`,
       ),
-    ).toBe("6");
+    ).toBe("9");
     expect(runSqlite(legacyDbPath, `SELECT "name" FROM "sources" WHERE "id" = 'source-token-upgrade'`)).toBe("Keep Source");
 
     // Insert synthetic token rows and verify re-entrant upgrade keeps rows and avoids TEMP B-TREE
@@ -1289,23 +1295,23 @@ describe("sqlite setup", () => {
 
     const upgradedSortPlan = runSqlite(
       legacyDbPath,
-      `EXPLAIN QUERY PLAN SELECT "id", "createdAt" FROM "service_access_tokens" ORDER BY "createdAt" DESC, "id" DESC LIMIT 20 OFFSET 0;`,
+      `EXPLAIN QUERY PLAN SELECT "id", "createdAt" FROM "service_access_tokens" WHERE "revokedAt" IS NULL ORDER BY "createdAt" DESC, "id" DESC LIMIT 20 OFFSET 0;`,
     );
-    expect(upgradedSortPlan).toContain("service_access_tokens_createdAt_id_idx");
+    expect(upgradedSortPlan).toContain("service_access_tokens_revokedAt_createdAt_id_idx");
     expect(upgradedSortPlan).not.toContain("TEMP B-TREE");
 
     const expiresSortPlan = runSqlite(
       legacyDbPath,
-      `EXPLAIN QUERY PLAN SELECT "id", "expiresAt" FROM "service_access_tokens" ORDER BY "expiresAt" ASC, "id" ASC LIMIT 20 OFFSET 0;`,
+      `EXPLAIN QUERY PLAN SELECT "id", "expiresAt" FROM "service_access_tokens" WHERE "revokedAt" IS NULL ORDER BY "expiresAt" ASC, "id" ASC LIMIT 20 OFFSET 0;`,
     );
-    expect(expiresSortPlan).toContain("service_access_tokens_expiresAt_id_idx");
+    expect(expiresSortPlan).toContain("service_access_tokens_revokedAt_expiresAt_id_idx");
     expect(expiresSortPlan).not.toContain("TEMP B-TREE");
 
     const lastUsedSortPlan = runSqlite(
       legacyDbPath,
-      `EXPLAIN QUERY PLAN SELECT "id", "lastUsedAt" FROM "service_access_tokens" ORDER BY "lastUsedAt" DESC, "id" DESC LIMIT 20 OFFSET 0;`,
+      `EXPLAIN QUERY PLAN SELECT "id", "lastUsedAt" FROM "service_access_tokens" WHERE "revokedAt" IS NULL ORDER BY "lastUsedAt" DESC, "id" DESC LIMIT 20 OFFSET 0;`,
     );
-    expect(lastUsedSortPlan).toContain("service_access_tokens_lastUsedAt_id_idx");
+    expect(lastUsedSortPlan).toContain("service_access_tokens_revokedAt_lastUsedAt_id_idx");
     expect(lastUsedSortPlan).not.toContain("TEMP B-TREE");
   }, 30_000);
 

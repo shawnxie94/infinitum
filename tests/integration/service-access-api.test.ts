@@ -190,7 +190,82 @@ describe("Service Access Token & Protected Bot Read-Only REST APIs", () => {
     expect(secondRevoke.status).toBe(200);
     expect((await secondRevoke.json()).token.status).toBe("revoked");
 
-    // Revoked token is rejected immediately
+    // Revoked (soft-deleted) token is hidden from default list and status=revoked compatibly returns empty, while DB retains row
+    const afterRevokeList = await adminListTokens(
+      new Request("http://localhost/api/admin/settings/access-tokens?page=1&pageSize=10"),
+    );
+    expect(afterRevokeList.status).toBe(200);
+    const afterRevokeBody = await afterRevokeList.json();
+    expect(afterRevokeBody.tokens.map((t: { id: string }) => t.id)).not.toContain(createdPayload.token.id);
+    expect(afterRevokeBody.pagination.total).toBe(1);
+    expect(afterRevokeBody.summary).toMatchObject({ total: 1, active: 1, expired: 0, revoked: 0 });
+
+    const revokedCompatRes = await adminListTokens(
+      new Request("http://localhost/api/admin/settings/access-tokens?status=revoked&page=1&pageSize=10"),
+    );
+    expect(revokedCompatRes.status).toBe(200);
+    const revokedCompatBody = await revokedCompatRes.json();
+    expect(revokedCompatBody.tokens).toEqual([]);
+    expect(revokedCompatBody.pagination.total).toBe(0);
+
+    // Physical row is still retained in DB with revokedAt set
+    const persistedRevoked = await prisma.serviceAccessToken.findUnique({
+      where: { id: createdPayload.token.id },
+    });
+    expect(persistedRevoked?.revokedAt).not.toBeNull();
+
+    // Expired token can also be soft-deleted via revoke, remains persisted, is hidden from all/expired/search, and stays idempotent
+    const { token: expiredTokenRecord, plaintextToken: expiredPlaintext } = await createServiceAccessToken(
+      {
+        caller: "synthetic-expired-delete",
+        name: "Expired Deletable Token",
+        scopes: ["daily:read"],
+        expiresInDays: 1,
+      },
+      new Date(Date.now() - 3 * 24 * 60 * 60 * 1000),
+    );
+    const beforeExpiredDelete = await adminListTokens(
+      new Request("http://localhost/api/admin/settings/access-tokens?status=expired&page=1&pageSize=10"),
+    );
+    expect((await beforeExpiredDelete.json()).tokens.map((t: { id: string }) => t.id)).toEqual([
+      expiredTokenRecord.id,
+    ]);
+
+    const deleteExpiredRes = await adminRevokeToken(
+      new Request(`http://localhost/api/admin/settings/access-tokens/${expiredTokenRecord.id}/revoke`, {
+        method: "POST",
+      }),
+      { params: Promise.resolve({ id: expiredTokenRecord.id }) },
+    );
+    expect(deleteExpiredRes.status).toBe(200);
+    expect((await deleteExpiredRes.json()).token.status).toBe("revoked");
+
+    // Repeat revoke on expired token stays idempotent
+    const repeatDeleteExpired = await adminRevokeToken(
+      new Request(`http://localhost/api/admin/settings/access-tokens/${expiredTokenRecord.id}/revoke`, {
+        method: "POST",
+      }),
+      { params: Promise.resolve({ id: expiredTokenRecord.id }) },
+    );
+    expect(repeatDeleteExpired.status).toBe(200);
+    expect((await repeatDeleteExpired.json()).token.status).toBe("revoked");
+
+    const persistedExpiredRevoked = await prisma.serviceAccessToken.findUnique({
+      where: { id: expiredTokenRecord.id },
+    });
+    expect(persistedExpiredRevoked?.revokedAt).not.toBeNull();
+
+    const afterExpiredDeleteList = await adminListTokens(
+      new Request("http://localhost/api/admin/settings/access-tokens?status=expired&page=1&pageSize=10"),
+    );
+    expect((await afterExpiredDeleteList.json()).pagination.total).toBe(0);
+
+    const searchDeletedExpired = await adminListTokens(
+      new Request("http://localhost/api/admin/settings/access-tokens?search=Expired+Deletable&page=1&pageSize=10"),
+    );
+    expect((await searchDeletedExpired.json()).pagination.total).toBe(0);
+
+    // Revoked active and revoked expired tokens are rejected immediately on Bot REST
     const rejectedAfterRevoke = await botDailyReportGet(
       new Request("http://localhost/api/bot/daily-report", {
         headers: { authorization: `Bearer ${createdPayload.plaintextToken}` },
@@ -198,6 +273,13 @@ describe("Service Access Token & Protected Bot Read-Only REST APIs", () => {
     );
     expect(rejectedAfterRevoke.status).toBe(401);
     expect(rejectedAfterRevoke.headers.get("www-authenticate")).toContain("invalid_token");
+
+    const rejectedExpiredAfterRevoke = await botDailyReportGet(
+      new Request("http://localhost/api/bot/daily-report", {
+        headers: { authorization: `Bearer ${expiredPlaintext}` },
+      }),
+    );
+    expect(rejectedExpiredAfterRevoke.status).toBe(401);
   });
 
   it("enforces Bearer auth, scope boundaries, expiry, query-token rejection, and preserves legacy anonymous APIs", async () => {
@@ -880,6 +962,37 @@ describe("Service Access Token & Protected Bot Read-Only REST APIs", () => {
     const comboBody = await comboRes.json();
     expect(comboBody.pagination.total).toBe(1);
     expect(comboBody.tokens.map((t: { id: string }) => t.id)).toEqual(["tok-search-active"]);
+
+    // Default (status=all) search excludes revoked tokens in SQL before pagination while keeping expired tokens visible
+    const allComboRes = await adminListTokens(
+      new Request("http://localhost/api/admin/settings/access-tokens?search=ComboFilter&page=1&pageSize=10"),
+    );
+    expect(allComboRes.status).toBe(200);
+    const allComboBody = await allComboRes.json();
+    expect(allComboBody.pagination.total).toBe(2);
+    expect(allComboBody.tokens.map((t: { id: string }) => t.id).sort()).toEqual([
+      "tok-search-active",
+      "tok-search-expired",
+    ]);
+
+    // Deleting the sole item on page 2 (pageSize=1) clamps back to page 1 with accurate total
+    const pageTwoBeforeDelete = await adminListTokens(
+      new Request("http://localhost/api/admin/settings/access-tokens?search=ComboFilter&page=2&pageSize=1&sort=created_desc"),
+    );
+    expect(pageTwoBeforeDelete.status).toBe(200);
+    const pageTwoBody = await pageTwoBeforeDelete.json();
+    expect(pageTwoBody.pagination).toMatchObject({ page: 2, total: 2, totalPages: 2 });
+    const lastPageTokenId = pageTwoBody.tokens[0].id as string;
+    await revokeServiceAccessToken(lastPageTokenId);
+
+    const clampedPageRes = await adminListTokens(
+      new Request("http://localhost/api/admin/settings/access-tokens?search=ComboFilter&page=2&pageSize=1&sort=created_desc"),
+    );
+    expect(clampedPageRes.status).toBe(200);
+    const clampedPageBody = await clampedPageRes.json();
+    expect(clampedPageBody.pagination).toMatchObject({ page: 1, total: 1, totalPages: 1 });
+    expect(clampedPageBody.tokens).toHaveLength(1);
+    expect(clampedPageBody.tokens[0].id).not.toBe(lastPageTokenId);
 
     // 2. Large sources dataset (105 sources with identical timestamps) -> physical paging with stable sort
     const { plaintextToken: fullToken } = await createServiceAccessToken({
