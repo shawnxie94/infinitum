@@ -201,6 +201,21 @@ export function areEquivalentContentUrls(left: string, right: string) {
   }
 }
 
+// Inverse of manuallyFilterItem's current decision, checked atomically on every write.
+// filterReason may predate the decision, and restoreFilteredItem leaves the detail intact.
+// Explicit NULL branches keep ordinary rows eligible under SQL three-valued logic.
+const canRefreshChild: Prisma.ItemWhereInput = {
+  OR: [
+    { status: { not: "filtered" } },
+    { moderationStatus: { not: "filtered" } },
+    { restoredByAdminAt: { not: null } },
+    { moderationReason: null },
+    { moderationReason: { not: "other" } },
+    { moderationDetail: null },
+    { moderationDetail: { not: "管理员手动过滤" } },
+  ],
+};
+
 async function upsertItemInTx(
   tx: PrismaTransaction,
   data: Prisma.ItemUncheckedCreateInput,
@@ -208,44 +223,30 @@ async function upsertItemInTx(
   if (!data.urlHash) {
     throw new Error("Aggregation child item missing urlHash");
   }
-  const existing = await tx.item.findFirst({
-    where: {
-      urlHash: data.urlHash,
-    },
-    select: { id: true },
-  });
-  if (existing) {
-    return tx.item.update({
-      where: { id: existing.id },
-      data: buildAggregationChildItemUpdateInput(data),
-      select: { id: true },
-    });
-  }
-  try {
-    return await tx.item.create({ data, select: { id: true } });
-  } catch (error) {
-    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
-      const conflict = await tx.item.findFirst({
-        where: {
-          urlHash: data.urlHash,
-        },
-        select: { id: true },
-      });
-      if (conflict) {
-        return tx.item.update({
-          where: { id: conflict.id },
-          data: buildAggregationChildItemUpdateInput(data),
-          select: { id: true },
-        });
+  const lookup = { where: { urlHash: data.urlHash }, select: { id: true } } as const;
+  let existing = await tx.item.findFirst(lookup);
+  if (!existing) {
+    try {
+      return await tx.item.create({ data, select: { id: true } });
+    } catch (error) {
+      if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== "P2002") {
+        throw error;
       }
+      existing = await tx.item.findFirst(lookup);
+      if (!existing) throw error;
     }
-    throw error;
   }
+  // Keep the split link even when the administrator's decision prevents an update.
+  await tx.item.updateMany({
+    where: { id: existing.id, ...canRefreshChild },
+    data: buildAggregationChildItemUpdateInput(data),
+  });
+  return existing;
 }
 
 function buildAggregationChildItemUpdateInput(
   data: Prisma.ItemUncheckedCreateInput,
-): Prisma.ItemUncheckedUpdateInput {
+): Prisma.ItemUncheckedUpdateManyInput {
   return {
     originalUrl: data.originalUrl,
     canonicalUrl: data.canonicalUrl,
@@ -418,41 +419,10 @@ export async function retireAggregationChildItems(parentId: string): Promise<num
       where: { parentItemId: parentId },
     });
 
-    let retiredCount = 0;
-    for (const { childItemId } of links) {
-      const hasRemainingParent = await reassignAggregationChildParentIfLinked(
-        tx,
-        childItemId,
-        parentId,
-      );
-      if (hasRemainingParent) {
-        continue;
-      }
-      const result = await tx.item.updateMany({
-        where: {
-          id: childItemId,
-          OR: [
-            { status: { not: "filtered" } },
-            { moderationStatus: { not: "filtered" } },
-            { filterReason: { not: "reparsed_parent" } },
-          ],
-        },
-        data: {
-          status: "filtered",
-          moderationStatus: "filtered",
-          moderationReason: "other",
-          moderationDetail: "聚合重拆后下线：旧拆分结果已被新解析替换",
-          filterReason: "reparsed_parent",
-          errorMessage: null,
-        },
-      });
-      retiredCount += result.count;
-    }
-
-    const legacyResult = await tx.item.updateMany({
+    const retire = (where: Prisma.ItemWhereInput) => tx.item.updateMany({
       where: {
-        parentItemId: parentId,
-        aggregationSplitParents: { none: {} },
+        ...where,
+        AND: [canRefreshChild],
         OR: [
           { status: { not: "filtered" } },
           { moderationStatus: { not: "filtered" } },
@@ -467,6 +437,25 @@ export async function retireAggregationChildItems(parentId: string): Promise<num
         filterReason: "reparsed_parent",
         errorMessage: null,
       },
+    });
+
+    let retiredCount = 0;
+    for (const { childItemId } of links) {
+      const hasRemainingParent = await reassignAggregationChildParentIfLinked(
+        tx,
+        childItemId,
+        parentId,
+      );
+      if (hasRemainingParent) {
+        continue;
+      }
+      const result = await retire({ id: childItemId });
+      retiredCount += result.count;
+    }
+
+    const legacyResult = await retire({
+      parentItemId: parentId,
+      aggregationSplitParents: { none: {} },
     });
     return retiredCount + legacyResult.count;
   });

@@ -227,6 +227,24 @@ describe("/api/admin/items/aggregation", () => {
     expect(parentUrlChild?.usesParentUrl).toBe(true);
   });
 
+  it("queues reanalysis without changing a manually filtered legacy child", async () => {
+    requireAdmin.mockResolvedValue(undefined);
+    const { manuallyFilterItem } = await import("@/lib/items/service");
+    await manuallyFilterItem("split-child-1");
+    const { POST } = await import("@/app/api/admin/items/[id]/reanalyze/route");
+    const response = await POST(
+      new Request("http://localhost/api/admin/items/split-parent/reanalyze", { method: "POST" }),
+      { params: Promise.resolve({ id: "split-parent" }) },
+    );
+    expect(response.status).toBe(202);
+    const { taskRun } = await response.json();
+    expect(taskRun).toMatchObject({ kind: "item_reanalyze", entityId: "split-parent" });
+    expect(await prisma.item.findUniqueOrThrow({ where: { id: "split-child-1" } })).toMatchObject({
+      status: "filtered", moderationDetail: "管理员手动过滤",
+    });
+    await prisma.backgroundTaskRun.delete({ where: { id: taskRun.id } });
+  });
+
   it("cancels split and hides children for admins", async () => {
     requireAdmin.mockResolvedValue(undefined);
 

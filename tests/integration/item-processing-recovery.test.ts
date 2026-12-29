@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { prisma } from "@/lib/db";
-import { reanalyzeItem } from "@/lib/items/service";
+import { manuallyFilterItem, reanalyzeItem, restoreFilteredItem } from "@/lib/items/service";
 import { buildAiProviderMock, buildEventSignature } from "../helpers/ai-provider";
 import type { AiProvider } from "@/lib/ai/provider-types";
 
@@ -55,7 +55,7 @@ describe("item processing recovery task", () => {
     await prisma.source.deleteMany();
   });
 
-  it("keeps live split children when reanalysis fails to confirm aggregation", async () => {
+  async function createParent() {
     const source = await prisma.source.create({
       data: {
         name: "Split Reanalyze Feed",
@@ -66,7 +66,7 @@ describe("item processing recovery task", () => {
         aggregationDetectionEnabled: true,
       },
     });
-    const parent = await prisma.item.create({
+    return prisma.item.create({
       data: {
         id: "reanalyze-split-parent",
         sourceId: source.id,
@@ -87,10 +87,42 @@ describe("item processing recovery task", () => {
         aggregationParseStatus: "parsed",
       },
     });
+  }
+
+  it("preserves manual filtering on a successful reparse until explicitly restored", async () => {
+    const parent = await createParent();
+    const event = {
+      ...buildEventSignature({ eventType: "launch", eventSubject: "OpenAI", eventObject: "Toolkit" }),
+      sourceUrl: "https://news.example.com/toolkit", qualityScore: 80,
+    };
+    const reparse = (oneLiner: string) => reanalyzeItem(parent.id, {
+      aiProvider: buildUnderstandingProvider({
+        summary: "聚合日报", isAggregation: true, events: [{ ...event, oneLiner }],
+      }),
+    });
+    await reparse("首次摘要");
+    const { childItemId: id } = await prisma.aggregationSplitLink.findFirstOrThrow({
+      where: { parentItemId: parent.id },
+    });
+    await manuallyFilterItem(id);
+    await reparse("重新拆分");
+    expect(await prisma.item.findUniqueOrThrow({ where: { id } })).toMatchObject({
+      status: "filtered", moderationStatus: "filtered", moderationDetail: "管理员手动过滤",
+      filterReason: null, clusterId: null,
+    });
+    await restoreFilteredItem(id, { aiProvider: buildAiProviderMock() });
+    await reparse("恢复后更新");
+    expect(await prisma.item.findUniqueOrThrow({ where: { id } })).toMatchObject({
+      status: "processed", summaryText: "恢复后更新", restoredByAdminAt: expect.any(Date),
+    });
+  });
+
+  it("keeps live split children when reanalysis fails to confirm aggregation", async () => {
+    const parent = await createParent();
     const child = await prisma.item.create({
       data: {
         id: "reanalyze-split-child",
-        sourceId: source.id,
+        sourceId: parent.sourceId,
         originalUrl: "https://news.example.com/reanalyze-child",
         canonicalUrl: "https://news.example.com/reanalyze-child",
         urlHash: "reanalyze-split-child",

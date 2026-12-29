@@ -1,9 +1,11 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { PrismaClient } from "@prisma/client";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   persistAggregationChildItems,
   retireAggregationChildItems,
 } from "@/lib/aggregation/persist";
+import { manuallyFilterItem } from "@/lib/items/service";
 import { prisma } from "@/lib/db";
 import { getAggregationSplitParent } from "@/lib/feed/repository";
 
@@ -15,6 +17,121 @@ describe("aggregation child persistence", () => {
     await prisma.entity.deleteMany();
     await prisma.contentCluster.deleteMany();
     await prisma.source.deleteMany();
+  });
+
+  async function createSplit(sourceUrl: string | null) {
+    const source = await prisma.source.create({
+      data: { name: "Daily", rssUrl: "https://daily.example/rss", siteUrl: "https://daily.example" },
+    });
+    const parent = await prisma.item.create({
+      data: {
+        sourceId: source.id, originalTitle: "Daily", urlHash: "daily",
+        originalUrl: "https://daily.example/1", canonicalUrl: "https://daily.example/1",
+        publishedAt: new Date(), isAggregation: true,
+      },
+    });
+    const event = {
+      eventType: "launch", eventSubject: "MiniMax", eventAction: "发布", eventObject: "H3",
+      eventDate: null, oneLiner: "MiniMax 发布 H3", qualityScore: 85, sourceUrl,
+    };
+    const input = { sourceId: source.id, parent, publishedAt: parent.publishedAt, events: [event] };
+    const { childItemIds: [id] } = await persistAggregationChildItems(input);
+    return { input, event, id };
+  }
+
+  it.each(["https://news.example/article", null])(
+    "keeps manual filters through upsert, retirement and reappearance (source %s)",
+    async (sourceUrl) => {
+      const { input, event, id } = await createSplit(sourceUrl);
+      const filterReason = sourceUrl ? "reparsed_parent" : "stale_event_content";
+      await prisma.item.update({ where: { id }, data: { filterReason } });
+      await manuallyFilterItem(id);
+      const expected = {
+        status: "filtered", moderationStatus: "filtered", moderationReason: "other",
+        moderationDetail: "管理员手动过滤", filterReason, restoredByAdminAt: null,
+      };
+      const replay = async () => {
+        const result = await persistAggregationChildItems({
+          ...input, events: [{ ...event, oneLiner: "新版摘要", eventObject: sourceUrl ? "H4" : "H3" }],
+        });
+        expect(result.childItemIds).toEqual([id]);
+        expect(await prisma.item.findUniqueOrThrow({ where: { id } })).toMatchObject(expected);
+      };
+      await replay();
+      await expect(retireAggregationChildItems(input.parent.id)).resolves.toBe(0);
+      expect(await prisma.aggregationSplitLink.count()).toBe(0);
+      expect(await prisma.item.findUniqueOrThrow({ where: { id } })).toMatchObject(expected);
+      await replay();
+    },
+  );
+
+  it("leaves an unlinked manually filtered child untouched during legacy retirement", async () => {
+    const { input, id } = await createSplit(null);
+    await prisma.item.update({ where: { id }, data: { filterReason: "stale_event_content" } });
+    await manuallyFilterItem(id);
+    await prisma.aggregationSplitLink.deleteMany({ where: { childItemId: id } });
+    await expect(retireAggregationChildItems(input.parent.id)).resolves.toBe(0);
+    expect(await prisma.item.findUniqueOrThrow({ where: { id } })).toMatchObject({
+      moderationDetail: "管理员手动过滤", filterReason: "stale_event_content",
+    });
+  });
+
+  it("keeps the manual decision when SQLite reports a conflicting insert", async () => {
+    const { input, id } = await createSplit(null);
+    await manuallyFilterItem(id);
+    // Hide only the first lookup. SQLite still enforces the real unique urlHash.
+    let missed = false;
+    let conflict: unknown;
+    const client = new PrismaClient().$extends({
+      query: {
+        item: {
+          async findFirst({ args, query }) {
+            if (!missed && args.where?.urlHash) {
+              missed = true;
+              return null;
+            }
+            return query(args);
+          },
+          async create({ args, query }) {
+            try {
+              return await query(args);
+            } catch (error) {
+              conflict = error;
+              throw error;
+            }
+          },
+        },
+      },
+    });
+    const transaction = vi.spyOn(prisma, "$transaction")
+      .mockImplementation(client.$transaction.bind(client) as typeof prisma.$transaction);
+    try {
+      expect((await persistAggregationChildItems(input)).childItemIds).toEqual([id]);
+      expect(conflict).toMatchObject({ code: "P2002" });
+      expect(await prisma.item.findUniqueOrThrow({ where: { id } })).toMatchObject({
+        status: "filtered", moderationStatus: "filtered", moderationDetail: "管理员手动过滤",
+      });
+    } finally {
+      transaction.mockRestore();
+      await client.$disconnect();
+    }
+  });
+
+  it.each<[string | null, "other" | "stale_content", string | null]>([
+    ["reparsed_parent", "other", "聚合重拆后下线：旧拆分结果已被新解析替换"],
+    ["aggregation_split_cancelled", "other", "管理员取消聚合拆分"],
+    ["stale_event_content", "stale_content", "过时内容"],
+    [null, "other", null],
+  ])("refreshes system-filtered children (%s)", async (filterReason, moderationReason, moderationDetail) => {
+    const { input, event, id } = await createSplit(null);
+    await prisma.item.update({
+      where: { id },
+      data: { status: "filtered", moderationStatus: "filtered", filterReason, moderationReason, moderationDetail },
+    });
+    await persistAggregationChildItems({ ...input, events: [{ ...event, oneLiner: "新版摘要" }] });
+    expect(await prisma.item.findUniqueOrThrow({ where: { id } })).toMatchObject({
+      status: "processed", moderationStatus: "allowed", summaryText: "新版摘要", filterReason: null,
+    });
   });
 
   it("reuses a stable child item across different aggregation parents while preserving split links", async () => {
@@ -115,6 +232,16 @@ describe("aggregation child persistence", () => {
         where: { parentItemId: secondParent.id },
       }),
     ).toBe(1);
+
+    await manuallyFilterItem(sharedChild.id);
+    await persistAggregationChildItems({
+      sourceId: source.id, parent: firstParent, publishedAt: firstParent.publishedAt, events: [repeatedEvent],
+    });
+    await expect(retireAggregationChildItems(secondParent.id)).resolves.toBe(0);
+    expect(await prisma.item.findUniqueOrThrow({ where: { id: sharedChild.id } })).toMatchObject({
+      parentItemId: firstParent.id, status: "filtered", moderationDetail: "管理员手动过滤",
+    });
+    await expect(retireAggregationChildItems(firstParent.id)).resolves.toBe(0);
   });
 
   it("retires dropped child items with a clear moderation reason", async () => {
