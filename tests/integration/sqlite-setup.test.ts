@@ -1,5 +1,7 @@
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+// @ts-expect-error node:sqlite ships with Node 22, but @types/node@20 lacks declarations.
+import { DatabaseSync } from "node:sqlite";
 import os from "node:os";
 import path from "node:path";
 
@@ -1342,4 +1344,95 @@ describe("sqlite setup", () => {
     expect(lastUsedSortPlan).not.toContain("TEMP B-TREE");
   }, 30_000);
 
+});
+
+describe("offline item_filter rollback", () => {
+  function fixture() {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "infinitum rollback-"));
+    tempDirs.push(dir);
+    const input = path.join(dir, "input.db");
+    runSqlite(input, `BEGIN;
+${readFileSync("prisma/schema.sql", "utf8")}
+COMMIT;`);
+    runSqlite(input, `
+      INSERT INTO model_api_configs(id,name,baseUrl,modelName,updatedAt)
+        VALUES ('m','model','https://fixture.invalid','fixture',123);
+      INSERT INTO prompt_configs(id,name,type,prompt,updatedAt)
+        VALUES ('keep','existing','cluster_summary','kept',123);
+    `);
+    return { input, parked: path.join(dir, "park.db"), output: path.join(dir, "out.db") };
+  }
+
+  function convert(mode: string, from: string, to: string) {
+    return execFileSync(process.execPath, ["scripts/rollback-item-filter.mjs", mode, from, to],
+      { encoding: "utf8", stdio: "pipe" }).trim();
+  }
+
+  function addFilter(db: string, id: string, enabled: number, selected: number) {
+    runSqlite(db, `
+      INSERT INTO prompt_configs (id,name,type,prompt,userPrompt,systemPrompt,templateJson,
+        temperature,maxTokens,topP,modelApiConfigId,isEnabled,isDefault,templateMigrationAuditJson,updatedAt)
+      VALUES ('${id}','${id}','item_filter','秘密''文本'||char(10),'用户','系统','{}',
+        0.3,512,0.8,'m',${enabled},${selected},'[]',1700000000000);
+    `);
+  }
+
+  it.each([[], [0], [1], [1, 0, 1]].map(flags => ({ flags })))("round trips $flags", ({ flags }) => {
+    const { input, parked, output } = fixture();
+    flags.forEach((flag, i) => addFilter(input, String(i), flag, Number(i === 0)));
+    const query = "SELECT * FROM prompt_configs ORDER BY id";
+    const before = runSqlite(input, query);
+    expect(convert("park", input, parked)).toBe(`park ok item_filter=${flags.length}`);
+    expect(runSqlite(input, query)).toBe(before);
+    expect(runSqlite(parked, "SELECT id FROM prompt_configs")).toBe("keep");
+    runSqlite(parked, "UPDATE prompt_configs SET prompt='delta' WHERE id='keep'");
+    convert("park", parked, parked + ".again");
+    expect(convert("restore", parked + ".again", output)).toBe(`restore ok item_filter=${flags.length}`);
+    expect(runSqlite(output, query)).toBe(before.replace("kept", "delta"));
+    expect(runSqlite(output, "PRAGMA integrity_check; PRAGMA foreign_key_check")).toBe("ok");
+    expect(() => convert("park", input, output)).toThrow(/output-exists/);
+    expect(runSqlite(output, query)).toBe(before.replace("kept", "delta"));
+  });
+
+  it.each([
+    ["UPDATE prompt_configs SET type='future'", "unknown-type"],
+    ["UPDATE prompt_configs SET id='f'", "id-conflict"],
+    ["UPDATE model_api_configs SET name='changed'", "archive-or-model"],
+    ["DELETE FROM model_api_configs", "archive-or-model"],
+    ["DELETE FROM infinitum_item_filter_v1", "archive-or-model"],
+    ["UPDATE infinitum_item_filter_v1 SET prompt='changed'", "archive-or-model"],
+    ["DROP TABLE infinitum_item_filter_manifest_v1", "partial-archive"],
+    ["UPDATE prompt_configs SET type='item_filter'", "active-conflict"],
+  ])("refuses %s without publishing", (sql, reason) => {
+    const { input, parked, output } = fixture();
+    addFilter(input, "f", 0, 1);
+    convert("park", input, parked);
+    runSqlite(parked, sql);
+    expect(() => convert("restore", parked, output)).toThrow(reason);
+    expect(existsSync(output)).toBe(false);
+  });
+
+  it("rejects ambiguous defaults before parking", () => {
+    const { input, parked } = fixture();
+    addFilter(input, "f", 1, 1);
+    addFilter(input, "g", 0, 1);
+    expect(() => convert("park", input, parked)).toThrow(/multiple-defaults/);
+    expect(existsSync(parked)).toBe(false);
+  });
+
+  it("captures committed WAL frames and excludes an unfinished write", () => {
+    const { input, parked, output } = fixture();
+    const db = new DatabaseSync(input);
+    try {
+      db.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0");
+      addFilter(input, "wal", 1, 1);
+      db.exec("BEGIN; UPDATE prompt_configs SET prompt='uncommitted'");
+      convert("park", input, parked);
+      convert("restore", parked, output);
+      expect(runSqlite(output, "SELECT id FROM prompt_configs ORDER BY id")).toBe("keep\nwal");
+      expect(runSqlite(output, "SELECT prompt FROM prompt_configs WHERE id='keep'")).toBe("kept");
+    } finally {
+      db.close();
+    }
+  });
 });
