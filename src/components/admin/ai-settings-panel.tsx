@@ -1586,7 +1586,7 @@ export function AiSettingsPanel({ initialSettings, mode, initialPromptType = "it
             onChange={(event) =>
               setPromptForm((current) => ({ ...current, name: event.target.value }))
             }
-            placeholder={promptForm.type === "daily_report" ? "日报模板名称" : promptForm.type === "item_filter" ? "初筛配置名称" : "默认内容分析提示词"}
+            placeholder={promptForm.type === "daily_report" ? "日报模板名称" : promptForm.type === "item_filter" ? "条目初筛配置名称" : "默认内容分析提示词"}
           />
         </FormBlock>
 

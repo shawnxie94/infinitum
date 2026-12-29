@@ -78,6 +78,9 @@ describe("admin settings service", () => {
       userPrompt: "关注技术", modelApi: { model: "screen" },
     });
     await settingsService.updatePromptConfig(created.id, { ...input, isEnabled: false });
+    expect((await getAdminSettings()).promptConfigs.find((row) => row.id === created.id)).toMatchObject({
+      type: "item_filter", name: input.name, userPrompt: input.userPrompt, isEnabled: false, modelApiConfigId: model.id,
+    });
     expect((await getIngestionRuntimeConfig()).selectedPromptConfigs?.itemFilter).toBeUndefined();
   });
 

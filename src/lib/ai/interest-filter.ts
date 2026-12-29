@@ -32,7 +32,7 @@ export function createInterestFilter(
       } catch (error) {
         // The gateway logs ordinary provider errors, which may include the request body.
         if (isTerminalTransportError(error)) throw error;
-        throw new Error("兴趣初筛请求失败");
+        throw new Error("条目初筛请求失败");
       }
     },
     onUsage: (usage, key) => onUsage?.({ ...usage, attemptType: "initial" }, key),
@@ -60,13 +60,13 @@ export function createInterestFilter(
         usageKey: contract.type,
         signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       }, { config: model });
-      if (!result) throw new Error("兴趣初筛模型不可用");
+      if (!result) throw new Error("条目初筛模型不可用");
       try {
         return parseFilterResponse(result.text);
       } catch (error) {
         await auditHooks.recordParseDiagnostic({
           requestId: (result as { requestId?: string }).requestId,
-          kind: "parse_failed", detail: "兴趣初筛响应无效",
+          kind: "parse_failed", detail: "条目初筛响应无效",
         });
         throw error;
       }

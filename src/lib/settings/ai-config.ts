@@ -8,12 +8,17 @@ import {
 } from "@/config/prompts";
 import type { ConfigurablePromptType } from "@/lib/settings/types";
 
+export const DEFAULT_ITEM_FILTER_USER_PROMPT_TEMPLATE = `关注软件开发、开源项目、开发工具、基础设施、网络安全、AI 模型与应用、芯片和计算硬件。
+保留重要发布、研究与评测，以及能复用的工程实践、故障复盘和技术观点。产品、公司或政策变化若影响开发者、用户权益、成本或技术生态，也值得保留。
+过滤纯促销、招聘广告、娱乐体育、生活琐事和无技术关联的财经快讯。例如保留云服务定价调整，过滤购物优惠券。仅提到 AI 不代表相关。
+标题含糊或信息不足时不要直接过滤。周刊、早报等合集只要有一项相关就保留。`;
+
 export const PROMPT_TYPE_OPTIONS: Array<{
   value: ConfigurablePromptType;
   label: string;
 }> = [
+  { value: "item_filter", label: "条目初筛" },
   { value: "item_understanding", label: "条目理解" },
-  { value: "item_filter", label: "兴趣初筛" },
   { value: "cluster_summary", label: "聚合摘要" },
   { value: "cluster_match", label: "归组判定" },
   { value: "cluster_merge", label: "聚合合并" },
@@ -28,7 +33,7 @@ export function getPromptTypeLabel(type: ConfigurablePromptType): string {
 export function getDefaultPromptConfigName(type: ConfigurablePromptType): string {
   switch (type) {
     case "item_filter":
-      return "默认兴趣初筛提示词";
+      return "默认条目初筛提示词";
     case "item_understanding":
       return "默认条目理解提示词";
     case "cluster_summary":
@@ -49,7 +54,7 @@ export function getDefaultPromptConfigName(type: ConfigurablePromptType): string
 export function getDefaultPromptTemplate(type: ConfigurablePromptType): string {
   switch (type) {
     case "item_filter":
-      return "";
+      return DEFAULT_ITEM_FILTER_USER_PROMPT_TEMPLATE;
     case "item_understanding":
       return DEFAULT_ITEM_UNDERSTANDING_USER_PROMPT_TEMPLATE;
     case "cluster_summary":

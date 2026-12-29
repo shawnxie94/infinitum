@@ -21,5 +21,5 @@ export function parseFilterResponse(response: string) {
   } catch {
     // Never include untrusted model output in diagnostics.
   }
-  throw new InvalidFilterResponse("兴趣初筛响应无效");
+  throw new InvalidFilterResponse("条目初筛响应无效");
 }

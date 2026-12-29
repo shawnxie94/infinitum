@@ -1,3 +1,4 @@
+import { DEFAULT_ITEM_FILTER_USER_PROMPT_TEMPLATE } from "@/lib/settings/ai-config";
 import type { ReactNode } from "react";
 import { fireEvent, render, screen, waitFor, waitForElementToBeRemoved, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -901,6 +902,27 @@ describe("AdminSettingsPanel", () => {
           isDefault: false,
         }),
       });
+    });
+  });
+
+  it("places item filtering before understanding and submits the editable scope under its stable key", async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({ error: "未保存" }, { status: 400 }));
+    vi.stubGlobal("fetch", fetchMock);
+    renderWithProviders(<AdminSettingsPanel initialSettings={buildInitialSettings()} />);
+    await user.click(screen.getByRole("tab", { name: "提示词" }));
+    const filter = screen.getByRole("button", { name: "条目初筛" });
+    expect(filter.nextElementSibling).toBe(screen.getByRole("button", { name: "条目理解" }));
+    await user.click(filter);
+    await user.click(screen.getAllByRole("button", { name: /创建配置/ })[0]);
+    const scope = screen.getByRole("textbox", { name: "关注范围" });
+    expect(scope).toHaveValue(DEFAULT_ITEM_FILTER_USER_PROMPT_TEMPLATE);
+    expect(scope).not.toHaveAttribute("readonly");
+    await user.type(screen.getByLabelText(/配置名称/), "测试范围");
+    await user.click(screen.getByRole("button", { name: "创建" }));
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({
+      type: "item_filter", userPrompt: DEFAULT_ITEM_FILTER_USER_PROMPT_TEMPLATE,
+      prompt: DEFAULT_ITEM_FILTER_USER_PROMPT_TEMPLATE, isDefault: false, modelApiConfigId: null,
     });
   });
 

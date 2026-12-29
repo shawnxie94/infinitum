@@ -7,7 +7,7 @@ import { ENTITY_ALIAS_DECISIONS_SCHEMA } from "@/lib/ai/protocols/entity-alias";
  * this registry owns the stable business keys used by prompts and telemetry.
  */
 export const AI_OPERATION_REGISTRY = createAiOperationRegistry([
-  { key: "item_filter", label: "兴趣初筛", retryPolicy: { jsonParseRetryCount: 0 } },
+  { key: "item_filter", label: "条目初筛", retryPolicy: { jsonParseRetryCount: 0 } },
   { key: "item_understanding", label: "条目理解", retryPolicy: { jsonParseRetryCount: 1 } },
   { key: "cluster_match", label: "聚合匹配", schema: CLUSTER_MATCH_SCHEMA, retryPolicy: { jsonParseRetryCount: 1 } },
   { key: "cluster_summary", label: "聚合摘要", retryPolicy: { jsonParseRetryCount: 1 } },

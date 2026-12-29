@@ -655,7 +655,7 @@ export async function processFeedItem({
     filterReason = ruleFilter.filtered ? ruleFilter.reason : "out_of_scope";
     moderationStatus = "filtered";
     moderationReason = ruleFilter.filtered ? "rule_filter" : "other";
-    moderationDetail = ruleFilter.filtered ? ruleFilter.detail : "兴趣初筛：不在关注范围内";
+    moderationDetail = ruleFilter.filtered ? ruleFilter.detail : "条目初筛：不在关注范围内";
     if (screening?.filtered) aggregationParseStatus = null;
   } else if (aiParsingEnabled) {
     if (interestFilterJson && (interestFilterJson !== existing?.interestFilterJson || (fullTextFetched && !interest?.needsEvidence))) {

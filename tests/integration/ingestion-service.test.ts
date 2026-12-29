@@ -1,3 +1,4 @@
+import { DEFAULT_ITEM_FILTER_USER_PROMPT_TEMPLATE } from "@/lib/settings/ai-config";
 import type { BackgroundTaskRun } from "@prisma/client";
 import type { DomainTaskContext } from "@infinitum/ai/orchestration/task-definition";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -373,7 +374,7 @@ describe("ingestion workflow stages", () => {
       isEnabled: true, isDefault: true,
     } });
     await prisma.promptConfig.create({ data: {
-      type: "item_filter", name: "初筛", modelApiConfigId: model.id, prompt: "仅关注技术",
+      type: "item_filter", name: "初筛", modelApiConfigId: model.id, prompt: DEFAULT_ITEM_FILTER_USER_PROMPT_TEMPLATE,
       isDefault: true, isEnabled: true,
     } });
     const receiptCount = await prisma.aiRequestReceipt.count({ where: { operation: "item_filter", model: "screen" } });
@@ -403,7 +404,7 @@ describe("ingestion workflow stages", () => {
     }
     expect(requests.map((r) => r.model)).toEqual(["screen", "screen"]);
     expect(requests[0].messages.map((m) => m.role)).toEqual(["system", "user"]);
-    expect(requests[0].messages[1].content).toContain("仅关注技术");
+    expect(requests[0].messages[1].content).toContain(DEFAULT_ITEM_FILTER_USER_PROMPT_TEMPLATE);
     expect(requests[1].messages.slice(0, 3)).toEqual([...requests[0].messages, { role: "assistant", content: unsure }]);
     expect(requests[1].messages.at(-1)).toMatchObject({ role: "user", content: expect.stringContaining("新增正文") });
     expect(await prisma.item.findFirst({ where: { originalUrl: { contains: "/false/" } } })).toMatchObject({
