@@ -165,13 +165,15 @@ afterEach(() => {
 describe("ContentReviewPanel", () => {
   it("loads filtered items and restores one item", async () => {
     const user = userEvent.setup();
+    let restored = false;
     const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
       const url = getFetchUrl(input);
 
       if (url === "/api/admin/items?moderationStatus=filtered&page=1&pageSize=10") {
         return new Response(
           JSON.stringify({
-            items: [createFilteredItem()],
+            items: restored ? [createFilteredItem({ id: "replacement", title: "补位内容" })] : [createFilteredItem()],
+            total: restored ? 1 : 3,
           }),
         );
       }
@@ -186,6 +188,7 @@ describe("ContentReviewPanel", () => {
 
       if (url === "/api/admin/items/item-1/restore") {
         expect(init?.method).toBe("POST");
+        restored = true;
 
         return new Response(
           JSON.stringify({
@@ -216,6 +219,7 @@ describe("ContentReviewPanel", () => {
     expect(within(filteredTable).queryByText("摘要")).not.toBeInTheDocument();
     expect(within(filteredTable).getByText("Example Feed")).toBeInTheDocument();
 
+    expect(screen.getByText(/共 3 条/)).toBeInTheDocument();
     await user.click(screen.getByTitle("恢复内容"));
     expect(await screen.findByRole("dialog", { name: "确认恢复内容" })).toBeInTheDocument();
     await confirmAction(user, "恢复");
@@ -228,6 +232,8 @@ describe("ContentReviewPanel", () => {
 
     await waitFor(() => {
       expect(screen.getByRole("status")).toHaveTextContent("内容已恢复。");
+      expect(screen.getByText(/共 1 条/)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /补位内容/ })).toBeInTheDocument();
     });
   });
 
@@ -298,16 +304,22 @@ describe("ContentReviewPanel", () => {
 
   it("clears filtered-content selection when moving to another page", async () => {
     const user = userEvent.setup();
+    let restored = false;
+    const onPageStateChange = vi.fn();
     const pageOneItems = Array.from({ length: 10 }, (_, index) =>
       createFilteredItem({ id: `filtered-${index + 1}`, title: `过滤项 ${index + 1}` }),
     );
     const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input) => {
       const url = getFetchUrl(input);
       if (url === "/api/admin/items?moderationStatus=filtered&page=1&pageSize=10") {
-        return new Response(JSON.stringify({ items: pageOneItems, total: 11 }));
+        return new Response(JSON.stringify({ items: pageOneItems, total: restored ? 10 : 11 }));
       }
       if (url === "/api/admin/items?moderationStatus=filtered&page=2&pageSize=10") {
-        return new Response(JSON.stringify({ items: [createFilteredItem({ id: "filtered-11", title: "过滤项 11" })], total: 11 }));
+        return new Response(JSON.stringify({ items: restored ? [] : [createFilteredItem({ id: "filtered-11", title: "过滤项 11" })], total: restored ? 10 : 11 }));
+      }
+      if (url === "/api/admin/items/filtered-11/restore") {
+        restored = true;
+        return Response.json({ item: { id: "filtered-11" } });
       }
       if (url === "/api/admin/clusters?page=1&pageSize=10&minItemCount=2") {
         return new Response(JSON.stringify({ clusters: [], total: 0 }));
@@ -316,7 +328,7 @@ describe("ContentReviewPanel", () => {
     });
 
     vi.stubGlobal("fetch", fetchMock);
-    renderWithProviders(<ContentReviewPanel />);
+    renderWithProviders(<ContentReviewPanel embedMode onPageStateChange={onPageStateChange} />);
     await waitForLoaded();
 
     const table = screen.getByRole("table");
@@ -330,6 +342,11 @@ describe("ContentReviewPanel", () => {
     expect(screen.getByRole("button", { name: "批量恢复" })).toBeDisabled();
     expect(screen.queryByText("已选 0")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "清空选择" })).not.toBeInTheDocument();
+    await user.click(screen.getByTitle("恢复内容"));
+    await confirmAction(user, "恢复");
+    expect(await screen.findByText(/共 10 条/)).toBeInTheDocument();
+    expect(await screen.findByLabelText("选择过滤内容 过滤项 1")).toBeInTheDocument();
+    expect(onPageStateChange).toHaveBeenLastCalledWith({ page: 1, pageSize: 10 });
   });
 
   it("labels reparsed parent children as 重拆下线 instead of 待复核", async () => {

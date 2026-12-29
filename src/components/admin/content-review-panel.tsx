@@ -1054,6 +1054,7 @@ function ContentReviewContent({
   const [isPending, startTransition] = useTransition();
   const [page, setPage] = useState(initialPage ?? 1);
   const [pageSize, setPageSize] = useState(initialPageSize ?? 10);
+  const [filteredRevision, setFilteredRevision] = useState(0);
   const [filteredTotal, setFilteredTotal] = useState(0);
   const [clusterTotal, setClusterTotal] = useState(0);
   const [clusterReviewTotal, setClusterReviewTotal] = useState(0);
@@ -1124,6 +1125,13 @@ function ContentReviewContent({
     [activeTab, clusterReviewPage, clusterReviewPageSize, initialRangeDays],
   );
 
+  const updatePage = useCallback((nextPage: number) => {
+    setPage(nextPage);
+    setSelectedFilteredItemIds(new Set());
+    setSelectedSplitIds(new Set());
+    onPageStateChange?.({ page: nextPage, pageSize });
+  }, [onPageStateChange, pageSize]);
+
   const fetchData = useCallback(() => {
     let cancelled = false;
 
@@ -1140,6 +1148,8 @@ function ContentReviewContent({
           if (cancelled) return;
           setFilteredItems(result.items);
           setFilteredTotal(result.total);
+          const lastPage = Math.max(1, Math.ceil(result.total / pageSize));
+          if (page > lastPage) updatePage(lastPage);
         } else if (activeTab === "clusters") {
           const [result, reviewResult] = await Promise.all([
             fetchReviewClusters(page, pageSize, debouncedClusterSearch, {
@@ -1186,6 +1196,7 @@ function ContentReviewContent({
     clusterTimeRange,
     initialRangeDays,
     debouncedSplitSearch,
+    updatePage,
     splitStatus,
     splitRangeDays,
     showToast,
@@ -1194,7 +1205,7 @@ function ContentReviewContent({
   useEffect(() => {
     const cleanup = fetchData();
     return cleanup;
-  }, [fetchData]);
+  }, [fetchData, filteredRevision]);
 
   useEffect(() => {
     setSelectedFilteredItemIds(new Set());
@@ -1426,13 +1437,6 @@ function ContentReviewContent({
         ? clusterSearch || clusterStatus || clusterTimeRange
         : splitSearch || splitStatus || splitRangeDays;
 
-  const updatePage = useCallback((nextPage: number) => {
-    setPage(nextPage);
-    setSelectedFilteredItemIds(new Set());
-    setSelectedSplitIds(new Set());
-    onPageStateChange?.({ page: nextPage, pageSize });
-  }, [onPageStateChange, pageSize]);
-
   const updatePageSize = useCallback((nextPageSize: number) => {
     setPageSize(nextPageSize);
     setPage(1);
@@ -1533,6 +1537,7 @@ function ContentReviewContent({
         await postAction(`/api/admin/items/${itemId}/restore`, "内容已恢复。", {
           onSuccess: () => {
             setFilteredItems((current) => current.filter((entry) => entry.id !== itemId));
+            setFilteredRevision((revision) => revision + 1);
             handleCloseFilteredDetail();
           },
         });
