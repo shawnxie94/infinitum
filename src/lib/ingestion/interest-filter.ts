@@ -65,7 +65,7 @@ export async function startInterestFilter(input: {
       const previous = JSON.parse(input.checkpoint);
       if (previous?.identity === identity(cachedBody) && previous.completed === true) {
         const json = input.checkpoint;
-        return { hasBody, rejected: false, needsEvidence: false, finish: async () => ({ json, rejection: null }) };
+        return { rejected: false, needsEvidence: false, finish: async () => ({ json, rejection: null }) };
       }
     } catch {
       // Ignore an unreadable checkpoint.
@@ -92,7 +92,6 @@ export async function startInterestFilter(input: {
   const first = await ask();
   const needsEvidence = !hasBody && first?.verdict.decision === "uncertain";
   return {
-    hasBody,
     rejected: first?.verdict.decision === "filter",
     needsEvidence,
     async finish(fullText: string | null, blocked: boolean) {

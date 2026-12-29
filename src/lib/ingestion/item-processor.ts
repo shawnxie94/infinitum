@@ -592,12 +592,12 @@ export async function processFeedItem({
       })
     : null;
   signal?.throwIfAborted();
-  const shouldFetchBecauseContentIsShort = shouldFetchFullText(contentForFullTextDecision, fullTextFetchThreshold)
-    || (interest?.needsEvidence && fullTextFetchThreshold > 0);
+  const fetchForEvidence = interest?.needsEvidence && fullTextFetchThreshold > 0;
   const shouldFetchBecauseRssHtml =
     contentExtraction.jinaEnabled &&
     !shouldSkipJinaForUrl(originalUrl) &&
     looksLikeHtmlContent(rssContent);
+  const fetchForUnderstanding = shouldFetchBecauseRssHtml || shouldFetchFullText(contentForFullTextDecision, fullTextFetchThreshold);
   const fullTextFetchReason = shouldFetchBecauseRssHtml ? "rss_html" as const : "short_content" as const;
   let fullTextFetchAttempted = false;
   const fullTextFetchMetrics = {
@@ -620,8 +620,8 @@ export async function processFeedItem({
     storedItemId = checkpoint.id;
   }
 
-  if (!fullText && !interest?.rejected && !interest?.hasBody &&
-      (shouldFetchBecauseContentIsShort || shouldFetchBecauseRssHtml)) {
+  // Share one attempt even when screening gets no usable text.
+  if (!interest?.rejected && !fullText && (fetchForEvidence || fetchForUnderstanding)) {
     fullTextFetchAttempted = true;
     const fetchStartedAt = Date.now();
     try {
