@@ -8,10 +8,9 @@ import {
 } from "@/config/prompts";
 import type { ConfigurablePromptType } from "@/lib/settings/types";
 
-export const DEFAULT_ITEM_FILTER_USER_PROMPT_TEMPLATE = `关注软件开发、开源项目、开发工具、基础设施、网络安全、AI 模型与应用、芯片和计算硬件。
-保留重要发布、研究与评测，以及能复用的工程实践、故障复盘和技术观点。产品、公司或政策变化若影响开发者、用户权益、成本或技术生态，也值得保留。
-过滤纯促销、招聘广告、娱乐体育、生活琐事和无技术关联的财经快讯。例如保留云服务定价调整，过滤购物优惠券。仅提到 AI 不代表相关。
-标题含糊或信息不足时不要直接过滤。周刊、早报等合集只要有一项相关就保留。`;
+export const DEFAULT_ITEM_FILTER_USER_PROMPT_TEMPLATE = `只判断内容是否涉及软件开发、开源项目、开发工具、基础设施、网络安全、AI 模型与应用、芯片或计算硬件。
+相关的项目、研究、评测、工程实践、故障复盘和技术观点均保留。产品、公司、财报或政策涉及这些领域的技术、成本、开发者生态或用户权益时也保留。
+仅出现技术词汇不足以判定相关。合集有一项相关就保留，只有全部内容明确无关才过滤，信息不足时返回不确定。`;
 
 export const PROMPT_TYPE_OPTIONS: Array<{
   value: ConfigurablePromptType;
