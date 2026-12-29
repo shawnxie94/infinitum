@@ -663,3 +663,33 @@ describe("/api/admin/settings/sources", () => {
     expect(invalidPatch.status).toBe(400);
   });
 });
+
+describe("PATCH /api/admin/settings/content-extraction", () => {
+  it.each([
+    [{ maxChars: 1000 }, 200, 8000],
+    [{ minChars: 300, maxChars: 2000 }, 200, 300],
+    [{ minChars: 9000, maxChars: 1000 }, 200, 9000],
+    [{ minChars: -1 }, 400, 8000],
+    [{ maxChars: 999 }, 400, 8000],
+    [{ maxChars: 100001 }, 400, 8000],
+    [{ maxChars: 1200.5 }, 400, 8000],
+    [{ concurrency: 0 }, 400, 8000],
+    [{ unknown: true }, 400, 8000],
+  ] as const)("validates %j independently of the stored minimum", async (fields, status, minChars) => {
+    requireAdmin.mockResolvedValue(undefined);
+    const { PATCH } = await import("@/app/api/admin/settings/content-extraction/route");
+    await prisma.contentExtractionConfig.deleteMany();
+    const { id } = await prisma.contentExtractionConfig.create({ data: { minChars: 8000 } });
+    const body = {
+      jinaEnabled: false, jinaBaseUrl: "https://r.jina.ai/", timeoutMs: 15000,
+      concurrency: 1, rpmLimit: 10, maxPerRun: 20, maxChars: 2500, ...fields,
+    };
+    const response = await PATCH(new Request("http://localhost/api/admin/settings/content-extraction", {
+      method: "PATCH", body: JSON.stringify(body),
+    }));
+    expect(response.status).toBe(status);
+    const expected = { minChars, maxChars: status === 200 ? body.maxChars : 32000 };
+    if (status === 200) expect((await response.json()).config).toMatchObject(expected);
+    expect(await prisma.contentExtractionConfig.findUniqueOrThrow({ where: { id } })).toMatchObject(expected);
+  });
+});

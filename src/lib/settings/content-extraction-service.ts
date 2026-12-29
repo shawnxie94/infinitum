@@ -15,7 +15,8 @@ export type SaveContentExtractionConfigInput = {
   concurrency: number;
   rpmLimit: number;
   maxPerRun: number;
-  minChars: number;
+  /** Legacy clients only. Extraction ignores this value. */
+  minChars?: number;
   maxChars: number;
 };
 
@@ -54,12 +55,8 @@ export function validateContentExtractionConfigInput(input: SaveContentExtractio
   validateInteger(input.concurrency, 1, 5, "Jina 并发");
   validateInteger(input.rpmLimit, 1, 500, "每分钟调用上限");
   validateInteger(input.maxPerRun, 0, 200, "单次任务调用上限");
-  validateInteger(input.minChars, 0, 10_000, "最小有效字符数");
+  if (input.minChars !== undefined) validateInteger(input.minChars, 0, 10_000, "最小有效字符数");
   validateInteger(input.maxChars, 1_000, 100_000, "最大保留字符数");
-
-  if (input.maxChars <= input.minChars) {
-    throw new Error("最大保留字符数必须大于最小有效字符数。");
-  }
 
   if (input.jinaApiKeyMode === "replace" && !input.jinaApiKey?.trim()) {
     throw new Error("替换 Jina API Key 时不能为空。");
@@ -84,7 +81,6 @@ export async function ensureContentExtractionConfig(): Promise<ContentExtraction
       concurrency: CONTENT_EXTRACTION_DEFAULTS.concurrency,
       rpmLimit: CONTENT_EXTRACTION_DEFAULTS.rpmLimit,
       maxPerRun: CONTENT_EXTRACTION_DEFAULTS.maxPerRun,
-      minChars: CONTENT_EXTRACTION_DEFAULTS.minChars,
       maxChars: CONTENT_EXTRACTION_DEFAULTS.maxChars,
     },
   });
@@ -121,7 +117,6 @@ export function serializeRuntimeContentExtractionConfig(
     concurrency: config.concurrency,
     rpmLimit: config.rpmLimit,
     maxPerRun: config.maxPerRun,
-    minChars: config.minChars,
     maxChars: config.maxChars,
   };
 }
@@ -147,7 +142,7 @@ export async function updateContentExtractionConfig(input: SaveContentExtraction
       concurrency: input.concurrency,
       rpmLimit: input.rpmLimit,
       maxPerRun: input.maxPerRun,
-      minChars: input.minChars,
+      ...(input.minChars === undefined ? {} : { minChars: input.minChars }),
       maxChars: input.maxChars,
     },
   });

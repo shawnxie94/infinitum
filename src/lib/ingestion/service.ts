@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 
 import type { Item, Source } from "@prisma/client";
-import type { RuntimeConfig } from "@/config/runtime";
+import { getRuntimeConfig, type RuntimeConfig } from "@/config/runtime";
 import { createInterestFilter } from "@/lib/ai/interest-filter";
 import { createAiProvider } from "@/lib/ai/provider-next";
 import { prisma } from "@/lib/db";
@@ -44,23 +44,15 @@ export async function resolveRunOptions(options?: Partial<RunIngestionOptions>):
   const runtimeConfig =
     !options?.aiProvider || !options?.sourceConfigs || !options?.blacklist ? await getIngestionRuntimeConfig() : null;
   const defaultModelName = runtimeConfig?.modelApi.model ?? null;
+  const contentExtraction =
+    options?.contentExtraction ?? runtimeConfig?.contentExtraction ?? getRuntimeConfig().contentExtraction;
 
   return {
     trigger: options?.trigger ?? "manual",
     parser: options?.parser ?? createRssParser(),
     articleFetcher:
       options?.articleFetcher ??
-      createConfiguredArticleFetcher(runtimeConfig?.contentExtraction ?? {
-        jinaEnabled: false,
-        jinaBaseUrl: "https://r.jina.ai/",
-        jinaApiKey: null,
-        timeoutMs: 15_000,
-        concurrency: 1,
-        rpmLimit: 10,
-        maxPerRun: 20,
-        minChars: 500,
-        maxChars: 32_000,
-      }, fetchArticleContent),
+      createConfiguredArticleFetcher(contentExtraction, fetchArticleContent),
     aiProvider:
       options?.aiProvider ?? {
         ...createInterestFilter(runtimeConfig?.selectedPromptConfigs?.itemFilter, runtimeConfig?.modelApi,
@@ -95,19 +87,7 @@ export async function resolveRunOptions(options?: Partial<RunIngestionOptions>):
       options?.fullTextFetchThreshold ??
       runtimeConfig?.ingestion.fullTextFetchThreshold ??
       DEFAULT_FULL_TEXT_FETCH_THRESHOLD,
-    contentExtraction:
-      options?.contentExtraction ??
-      runtimeConfig?.contentExtraction ?? {
-        jinaEnabled: false,
-        jinaBaseUrl: "https://r.jina.ai/",
-        jinaApiKey: null,
-        timeoutMs: 15_000,
-        concurrency: 1,
-        rpmLimit: 10,
-        maxPerRun: 20,
-        minChars: 500,
-        maxChars: 32_000,
-      },
+    contentExtraction,
     perSourceItemLimit:
       options?.perSourceItemLimit ?? runtimeConfig?.ingestion.perSourceItemLimit ?? 20,
     maxFeedItemsToScan: options?.maxFeedItemsToScan,

@@ -12,7 +12,6 @@ function buildConfig(overrides: Partial<RuntimeConfig["contentExtraction"]> = {}
     concurrency: 1,
     rpmLimit: 500,
     maxPerRun: 20,
-    minChars: 20,
     maxChars: 32_000,
     ...overrides,
   };
@@ -23,6 +22,43 @@ afterEach(() => {
 });
 
 describe("createConfiguredArticleFetcher", () => {
+  it("extracts a short article as plain text without executing scripts or making extra requests", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response(`
+      <article><p>更新：<strong>服务</strong>已恢复 &amp; 数据正常。</p></article>
+      <script>document.body.textContent = "unexpected";</script>
+      <img src="/image.png">
+    `));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const fetcher = createConfiguredArticleFetcher(buildConfig());
+    await expect(fetcher("https://example.com/post")).resolves.toBe("更新： 服务 已恢复 & 数据正常。");
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["blank", "   ", 200],
+    ["failed", "bad gateway", 502],
+  ] as const)("returns null for a %s page when Jina is disabled", async (_, body, status) => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response(body, { status }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const fetcher = createConfiguredArticleFetcher(buildConfig({ jinaEnabled: false }));
+    await expect(fetcher("https://example.com/post")).resolves.toBeNull();
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the maximum length and Jina quota for short results", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response("  Jina body  "));
+    vi.stubGlobal("fetch", fetchMock);
+    const localFetcher = vi.fn().mockResolvedValue("  Local body  ");
+    const fetcher = createConfiguredArticleFetcher(buildConfig({ maxChars: 5, maxPerRun: 1 }), localFetcher);
+
+    await expect(fetcher("https://example.com/one", { reason: "rss_html" })).resolves.toBe("Jina");
+    await expect(fetcher("https://example.com/two", { reason: "rss_html" })).resolves.toBe("Local");
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(localFetcher).toHaveBeenCalledOnce();
+  });
+
   it("uses local extraction first by default", async () => {
     const fetchMock = vi.fn<typeof fetch>();
     vi.stubGlobal("fetch", fetchMock);
@@ -37,10 +73,10 @@ describe("createConfiguredArticleFetcher", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("falls back to Jina when local extraction is too short", async () => {
+  it("falls back to Jina when local extraction is blank", async () => {
     const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response("## Clean article\n\nJina markdown content with enough signal."));
     vi.stubGlobal("fetch", fetchMock);
-    const localFetcher = vi.fn().mockResolvedValue("Too short");
+    const localFetcher = vi.fn().mockResolvedValue("   ");
 
     const fetcher = createConfiguredArticleFetcher(buildConfig(), localFetcher);
 
@@ -80,10 +116,10 @@ describe("createConfiguredArticleFetcher", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("does not fall back to Jina for Weixin pages when local extraction is too short", async () => {
+  it("does not fall back to Jina for Weixin pages when local extraction is blank", async () => {
     const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response("Jina should not be used."));
     vi.stubGlobal("fetch", fetchMock);
-    const localFetcher = vi.fn().mockResolvedValue("Too short");
+    const localFetcher = vi.fn().mockResolvedValue("   ");
 
     const fetcher = createConfiguredArticleFetcher(buildConfig(), localFetcher);
 
@@ -91,8 +127,11 @@ describe("createConfiguredArticleFetcher", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("falls back to local content when Jina fails for RSS HTML", async () => {
-    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response("bad gateway", { status: 502 }));
+  it.each([
+    ["blank", "   ", 200],
+    ["failed", "bad gateway", 502],
+  ] as const)("falls back to local content for a %s Jina response to RSS HTML", async (_, body, status) => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response(body, { status }));
     vi.stubGlobal("fetch", fetchMock);
     const localFetcher = vi.fn().mockResolvedValue("Local article content with enough signal.");
 

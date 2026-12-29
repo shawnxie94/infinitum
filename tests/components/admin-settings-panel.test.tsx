@@ -1799,6 +1799,7 @@ describe("AdminSettingsPanel", () => {
             ...buildInitialSettings().contentExtraction,
             jinaEnabled: true,
             timeoutMs: 20000,
+            maxChars: 1200,
           },
         }),
       ),
@@ -1813,6 +1814,13 @@ describe("AdminSettingsPanel", () => {
     const panel = screen.getByRole("tabpanel");
     expect(within(panel).getByText("正文解析")).toBeInTheDocument();
 
+    expect(within(panel).queryByLabelText("最小有效字符数")).not.toBeInTheDocument();
+    const maximum = within(panel).getByLabelText("最大保留字符数");
+    const save = within(panel).getByRole("button", { name: "保存配置" });
+    expect(save).toBeDisabled();
+    await user.clear(maximum);
+    await user.type(maximum, "1200");
+    expect(save).toBeEnabled();
     await user.selectOptions(within(panel).getByLabelText("解析策略"), "jina");
     await user.type(within(panel).getByLabelText("API Key"), "jina_test_key");
     await user.clear(within(panel).getByLabelText("请求超时"));
@@ -1834,12 +1842,13 @@ describe("AdminSettingsPanel", () => {
           concurrency: 1,
           rpmLimit: 10,
           maxPerRun: 20,
-          minChars: 500,
-          maxChars: 32000,
+          maxChars: 1200,
         }),
       });
     });
     await screen.findByText("正文解析设置已保存。");
+    expect(maximum).toHaveValue(1200);
+    expect(save).toBeDisabled();
     await waitForElementToBeRemoved(() => screen.queryByText("正文解析设置已保存。"), { timeout: 4000 });
   });
 

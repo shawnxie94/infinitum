@@ -12,6 +12,7 @@ import { findRecentActiveClusterCandidates } from "@/lib/clusters/repository";
 import { prisma } from "@/lib/db";
 import { countDisplayItemsCreatedDuringFetchRun, toFetchRunSnapshot } from "@/lib/feed/repository";
 import {
+  resolveRunOptions,
   shouldEnqueueProcessingRecoveryFromIngestion,
   startIngestionTask,
 } from "@/lib/ingestion/service";
@@ -600,6 +601,13 @@ describe("ingestion workflow stages", () => {
       expect(row(title).interestFilterJson).not.toContain("新增证据");
     }
     expect(requests.filter((messages) => messages[1].content.includes(rssBody))).toHaveLength(1);
+    for (const title of ["体育赛果", "已有全文", "黑名单词"]) {
+      expect(articleFetcher.mock.calls.map(([url]) => url)).not.toContain(row(title).originalUrl);
+    }
+    for (const title of ["原样返回", "抓取失败"]) {
+      expect(requests.filter((messages) => messages[1].content.includes(title))).toHaveLength(1);
+      expect(aiProvider.understandItem).toHaveBeenCalledWith("简讯", expect.objectContaining({ title }));
+    }
     expect(aiProvider.understandItem).toHaveBeenCalledWith(row("谜题乙").fullText, expect.objectContaining({ title: "谜题乙" }));
     for (const title of ["体育赛果", "谜题甲"]) {
       expect(row(title)).toMatchObject({ status: "filtered", filterReason: "out_of_scope", clusterId: null, nextProcessingRetryAt: null });
@@ -816,9 +824,13 @@ describe("ingestion workflow stages", () => {
 
     // Simulate a fresh source response on the next run.
     await prisma.source.update({ where: { id: checkpoint.sourceId }, data: { feedContentHash: null, feedEtag: null, feedLastModified: null } });
-    await runIngestionWorkflowStagesForTest({ ...options, aiProvider: buildAiProviderMock() });
+    const retryProvider = buildAiProviderMock();
+    await runIngestionWorkflowStagesForTest({ ...options, aiProvider: retryProvider });
     expect(articleFetcher).toHaveBeenCalledOnce();
-    expect((await prisma.item.findUniqueOrThrow({ where: { id: checkpoint.id } })).status).toBe("processed");
+    expect(retryProvider.understandItem).toHaveBeenCalledWith(checkpoint.fullText, expect.objectContaining({ title: checkpoint.originalTitle }));
+    expect(await prisma.item.findUniqueOrThrow({ where: { id: checkpoint.id } })).toMatchObject({
+      status: "processed", fullText: checkpoint.fullText, rssExcerpt: "short excerpt",
+    });
   });
 
   it("drains a persisted batch across runs even when the source returns not modified", async () => {
@@ -1074,7 +1086,6 @@ describe("ingestion workflow stages", () => {
         concurrency: 1,
         rpmLimit: 500,
         maxPerRun: 20,
-        minChars: 20,
         maxChars: 32_000,
       },
       now: new Date("2026-04-10T10:30:00.000Z"),
@@ -2409,6 +2420,55 @@ describe("ingestion workflow stages", () => {
     });
 
     expect(storedItem.clusterId).toBe(selectedCandidateId);
+  });
+
+  it("applies the run's maximum to the default article fetcher", async () => {
+    const options = await resolveRunOptions({
+      aiProvider: buildAiProviderMock(), sourceConfigs: [], blacklist: [],
+      contentExtraction: {
+        jinaEnabled: false, jinaBaseUrl: "https://r.jina.ai/", jinaApiKey: null,
+        timeoutMs: 15000, concurrency: 1, rpmLimit: 10, maxPerRun: 20, maxChars: 1000,
+      },
+    });
+    const body = "正文".repeat(600);
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(`<article><p>${body}</p></article>`));
+    try {
+      await expect(options.articleFetcher("https://example.com/long")).resolves.toBe(body.slice(0, 1000));
+      expect(fetchMock).toHaveBeenCalledOnce();
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
+  it.each([
+    { outcome: "short article", result: "Short extracted article.", expected: "Short extracted article." },
+    { outcome: "blank article", result: " \n\t ", expected: null },
+    { outcome: "no result", result: null, expected: null },
+    { outcome: "fetch error", result: new Error("offline"), expected: null },
+    { outcome: "timeout", result: new DOMException("timed out", "TimeoutError"), expected: null },
+  ])("preserves RSS and understands the best available text after $outcome", async ({ result, expected }) => {
+    const title = "Article with a short RSS body";
+    const rssContent = "<p>Original RSS body.</p>";
+    const rssExcerpt = "Short teaser";
+    const articleFetcher = vi.fn(async () => {
+      if (typeof result !== "string" && result !== null) throw result;
+      return result;
+    });
+    const aiProvider = buildAiProviderMock();
+    await runIngestionWorkflowStagesForTest({
+      parser: { parseURL: async () => ({ items: [{
+        title, link: "https://example.com/article", "content:encoded": rssContent, contentSnippet: rssExcerpt,
+      }] }) },
+      sourceConfigs: [{ name: "Example Feed", rssUrl: "https://example.com/feed.xml", siteUrl: "https://example.com", enabled: true, aiParsingEnabled: true }],
+      articleFetcher, aiProvider, blacklist: [], fullTextFetchThreshold: 80,
+    });
+
+    expect(articleFetcher).toHaveBeenCalledOnce();
+    expect(aiProvider.understandItem).toHaveBeenCalledOnce();
+    expect(aiProvider.understandItem).toHaveBeenCalledWith(expected ?? "Original RSS body.", expect.objectContaining({ title }));
+    expect(await prisma.item.findFirstOrThrow()).toMatchObject({
+      status: "processed", moderationStatus: "allowed", filterReason: null, rssContent, rssExcerpt, fullText: expected,
+    });
   });
 
   it("falls back to processed items when article fetch and ai enrichment fail", async () => {

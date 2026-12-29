@@ -1,4 +1,3 @@
-import { Readability } from "@mozilla/readability";
 import { JSDOM } from "jsdom";
 
 import type { RuntimeConfig } from "@/config/runtime";
@@ -17,10 +16,19 @@ export async function fetchArticleContent(url: string, context?: ArticleFetchCon
   }
 
   const html = await response.text();
+  // defuddle/node exposes only the import condition, including for the tsx worker.
+  const { Defuddle } = await import("defuddle/node");
+  throwIfAborted(context?.signal);
   const dom = new JSDOM(html, { url });
-  const article = new Readability(dom.window.document).parse();
-
-  return article?.textContent?.trim() || null;
+  try {
+    const document = dom.window.document;
+    const article = await Defuddle(document, url, { useAsync: false, includeReplies: false });
+    const template = document.createElement("template");
+    template.innerHTML = article.content;
+    return template.content.textContent?.trim() || null;
+  } finally {
+    dom.window.close();
+  }
 }
 
 function trimExtractedContent(value: string | null, maxChars: number): string | null {
@@ -30,10 +38,6 @@ function trimExtractedContent(value: string | null, maxChars: number): string | 
   }
 
   return trimmed.length > maxChars ? trimmed.slice(0, maxChars).trimEnd() : trimmed;
-}
-
-function isValidExtractedContent(value: string | null, minChars: number) {
-  return Boolean(value && value.trim().length >= minChars);
 }
 
 export function shouldSkipJinaForUrl(url: string) {
@@ -231,7 +235,7 @@ export function createConfiguredArticleFetcher(
           requestSignal,
         );
         throwIfAborted(context?.signal);
-        if (!isValidExtractedContent(content, config.minChars)) {
+        if (!content) {
           return null;
         }
         if (context?.metrics) {
@@ -254,7 +258,7 @@ export function createConfiguredArticleFetcher(
       try {
         const content = trimExtractedContent(await localFetcher(url, { ...context, signal: requestSignal }), config.maxChars);
         throwIfAborted(context?.signal);
-        if (!isValidExtractedContent(content, config.minChars)) {
+        if (!content) {
           return null;
         }
         if (context?.metrics) {

@@ -262,7 +262,6 @@ export async function saveContentExtractionConfig(input: {
   concurrency: number;
   rpmLimit: number;
   maxPerRun: number;
-  minChars: number;
   maxChars: number;
 }) {
   const payload = await requestAdminSettingsJson<ContentExtractionPayload>(

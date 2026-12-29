@@ -489,7 +489,7 @@ describe("AI 请求审计（真实任务执行边界）", () => {
         maxFeedItemsToScan: 10,
         aggregationSplitMaxEvents: 20,
       },
-      contentExtraction: { jinaEnabled: false, jinaBaseUrl: "https://r.jina.ai/", jinaApiKey: null, timeoutMs: 1000, concurrency: 1, rpmLimit: 10, maxPerRun: 10, minChars: 500, maxChars: 2000 },
+      contentExtraction: { jinaEnabled: false, jinaBaseUrl: "https://r.jina.ai/", jinaApiKey: null, timeoutMs: 1000, concurrency: 1, rpmLimit: 10, maxPerRun: 10, maxChars: 2000 },
     };
     boundaryState.rssItems = [{
       title: "审计边界条目：真实任务执行链路验证",

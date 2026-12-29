@@ -265,7 +265,7 @@ describe("aggregation child stale filtering end-to-end", () => {
       fullTextFetchThreshold: 1,
       contentExtraction: {
         jinaEnabled: false, jinaBaseUrl: "https://jina.example.test", jinaApiKey: null,
-        timeoutMs: 1000, concurrency: 1, rpmLimit: 1, maxPerRun: 1, minChars: 1, maxChars: 1000,
+        timeoutMs: 1000, concurrency: 1, rpmLimit: 1, maxPerRun: 1, maxChars: 1000,
       },
       now: baseline,
     });
@@ -299,7 +299,7 @@ describe("aggregation child stale filtering end-to-end", () => {
       fullTextFetchThreshold: 1,
       contentExtraction: {
         jinaEnabled: false, jinaBaseUrl: "https://jina.example.test", jinaApiKey: null,
-        timeoutMs: 1000, concurrency: 1, rpmLimit: 1, maxPerRun: 1, minChars: 1, maxChars: 1000,
+        timeoutMs: 1000, concurrency: 1, rpmLimit: 1, maxPerRun: 1, maxChars: 1000,
       },
       now: baseline,
     });
@@ -805,7 +805,6 @@ describe("aggregation child stale filtering end-to-end", () => {
         concurrency: 1,
         rpmLimit: 1,
         maxPerRun: 1,
-        minChars: 1,
         maxChars: 1000,
       },
       now: baseline,

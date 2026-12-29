@@ -456,7 +456,7 @@ describe("Mastra staged task workflows", () => {
         maxFeedItemsToScan: 10,
         aggregationSplitMaxEvents: 20,
       },
-      contentExtraction: { jinaEnabled: false, jinaBaseUrl: "https://r.jina.ai/", jinaApiKey: null, timeoutMs: 1000, concurrency: 1, rpmLimit: 10, maxPerRun: 10, minChars: 500, maxChars: 2000 },
+      contentExtraction: { jinaEnabled: false, jinaBaseUrl: "https://r.jina.ai/", jinaApiKey: null, timeoutMs: 1000, concurrency: 1, rpmLimit: 10, maxPerRun: 10, maxChars: 2000 },
     };
     mockState.rssItems = [{
       title: "Mastra ingestion timeline fixture",

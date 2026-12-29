@@ -14,7 +14,7 @@ const contentExtractionSchema = z
     concurrency: z.number().int(),
     rpmLimit: z.number().int(),
     maxPerRun: z.number().int(),
-    minChars: z.number().int(),
+    minChars: z.number().int().optional(),
     maxChars: z.number().int(),
   })
   .strict();
