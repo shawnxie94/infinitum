@@ -30,9 +30,6 @@ function getFallbackEnrichment(
 ): AiEnrichment {
   return {
     translatedTitle: metadata.translateTitle ? metadata.title : null,
-    moderationStatus: "allowed",
-    moderationReason: null,
-    moderationDetail: null,
     qualityScore: 50,
     qualityRationale: "AI analysis unavailable",
     eventSignature: {
@@ -125,7 +122,6 @@ export function parseItemUnderstandingOutput(
   }
 
   const analysisValid =
-    (parsed.moderationStatus === "allowed" || parsed.moderationStatus === "filtered") &&
     isValidQualityScore(parsed.qualityScore) &&
     typeof parsed.qualityRationale === "string" &&
     parsed.qualityRationale.trim().length > 0;
@@ -292,21 +288,6 @@ function normalizeParsedEvent(
   };
 }
 
-function normalizeModerationStatus(value: string | null | undefined): AiEnrichment["moderationStatus"] {
-  return value === "filtered" || value === "restored" ? value : "allowed";
-}
-
-function normalizeModerationReason(value: string | null | undefined): AiEnrichment["moderationReason"] {
-  return value === "marketing" ||
-    value === "low_quality" ||
-    value === "duplicate_noise" ||
-    value === "rule_filter" ||
-    value === "rule_blacklist" ||
-    value === "other"
-    ? value
-    : null;
-}
-
 function normalizeScore(value: number | string | null | undefined, fallback: number): number {
   const numeric = typeof value === "number" ? value : typeof value === "string" ? Number(value) : Number.NaN;
 
@@ -396,9 +377,6 @@ function buildEventSignatureFromParsed(
 function buildEnrichmentFromParsed(
   parsed: {
     translatedTitle?: string | null;
-    moderationStatus?: string | null;
-    moderationReason?: string | null;
-    moderationDetail?: string | null;
     qualityScore?: number | string | null;
     qualityBreakdown?: unknown;
     qualityRationale?: string | null;
@@ -426,9 +404,6 @@ function buildEnrichmentFromParsed(
   const rubricScore = resolveRubricQualityScore(qualityRubric, parsed.qualityBreakdown);
   return {
     translatedTitle: translateTitle ? parsed.translatedTitle?.trim() || fallback.translatedTitle : null,
-    moderationStatus: normalizeModerationStatus(parsed.moderationStatus),
-    moderationReason: normalizeModerationReason(parsed.moderationReason),
-    moderationDetail: parsed.moderationDetail?.trim() || fallback.moderationDetail,
     qualityScore: rubricScore.matched
       ? rubricScore.score
       : normalizeScore(parsed.qualityScore, fallback.qualityScore),

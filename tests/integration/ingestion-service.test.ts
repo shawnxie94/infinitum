@@ -3,7 +3,7 @@ import type { BackgroundTaskRun } from "@prisma/client";
 import type { DomainTaskContext } from "@infinitum/ai/orchestration/task-definition";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { restoreFilteredItem } from "@/lib/items/service";
+import { manuallyFilterItem, reanalyzeItem, restoreFilteredItem } from "@/lib/items/service";
 import { createInterestFilter } from "@/lib/ai/interest-filter";
 import { listFeedItems } from "@/lib/feed/repository";
 import { resolveFeedFilters } from "@/lib/feed/range";
@@ -406,7 +406,7 @@ describe("ingestion workflow stages", () => {
     expect(requests[0].messages.map((m) => m.role)).toEqual(["system", "user"]);
     const instruction = requests[0].messages[1].content;
     expect(instruction).toContain(DEFAULT_ITEM_FILTER_USER_PROMPT_TEMPLATE);
-    expect(instruction).toContain("只有全部内容明确无关才过滤");
+    expect(instruction).toContain("只有全部内容明确无关才按领域过滤");
     expect(instruction).toContain("合集有一项相关就保留");
     expect(instruction).toContain("信息不足时返回不确定");
     expect(instruction).not.toMatch(/重要|复用|热度|热门|最新|新旧|来源数量|入刊|值得|成熟度|质量|价值/);
@@ -425,6 +425,116 @@ describe("ingestion workflow stages", () => {
     const receipts = await prisma.aiRequestReceipt.findMany({ where: { operation: "item_filter", model: "screen" } });
     expect(receipts).toHaveLength(receiptCount + 2);
     expect(receipts.every((row) => row.responseRaw === null)).toBe(true);
+  });
+
+  it("separates admission, technical failures and legacy understanding on the SDK wire", async () => {
+    const fixtures = [
+      ["开源仓库", "<nav>Skip to content Sign in</nav>", "uncertain"],
+      ["邮件合集", "<style>body { color: red }</style>本周开发工具更新：编译器增加参数检查，能检测越界访问。调试器也加入参数检查并在运行时显示参数类型。", "in_scope"],
+      ["早报推广", "订阅推广。数据库发布新版本。", "in_scope"],
+      ["工具赞助", "调试工具新增跟踪。感谢赞助商。", "in_scope"],
+      ["简短研究", "未复现实验提出一种新压缩法。", "in_scope"],
+      ["提案", "语言新增模式匹配提案。", "in_scope"],
+      ["教程", "用命令行查看调用栈。", "in_scope"],
+      ["同题新事实", "昨日故障新增恢复时间。", "in_scope"],
+      ["体育比分", "足球队赢得决赛。", "out_of_scope"],
+      ["促销", "现在购买立享折扣，限时下单。", "marketing"],
+      ["灌水", "顶顶顶，凑字数，顶顶顶。", "noise"],
+      ["尚不明确", "栏目预告，主题待定。", "uncertain"],
+      ["无标题", "<style>body{margin:0}</style>", "uncertain"],
+      ["技术文章", "编译优化方法。页脚广告。", "invalid"],
+    ] as const;
+    const screen = await prisma.modelApiConfig.create({ data: {
+      name: "初筛", baseUrl: "https://scope.invalid/v1", apiKey: "offline", modelName: "screen", isEnabled: true,
+    } });
+    await prisma.modelApiConfig.create({ data: {
+      name: "理解", baseUrl: "https://deep.invalid/v1", apiKey: "offline", modelName: "deep", isDefault: true, isEnabled: true,
+    } });
+    const custom = "摘要突出技术事实，低分返回 filtered";
+    await prisma.promptConfig.createMany({ data: [
+      { type: "item_filter", name: "范围", modelApiConfigId: screen.id, prompt: DEFAULT_ITEM_FILTER_USER_PROMPT_TEMPLATE, isDefault: true, isEnabled: true },
+      { type: "item_understanding", name: "旧配置", prompt: custom, isDefault: true, isEnabled: true },
+    ] });
+    const items = fixtures.map(([title, content], i) => ({ title, content, link: "https://sample.invalid/" + i }));
+    const articleFetcher = vi.fn(async (url: string) => url.endsWith("/0")
+      ? "仓库提供调试工具，能够定位线程之间的锁等待并输出调用栈。"
+      : url.endsWith("/12") ? "Skip to content Navigation Menu Toggle navigation Sign in" : null);
+    let splitRoundup = false;
+    const calls: { model: string; messages: Array<{ role: string; content: string }> }[] = [];
+    const http = vi.fn<typeof fetch>().mockImplementation(async (_url, init) => {
+      const request = JSON.parse(String(init?.body));
+      calls.push(request);
+      const text = request.messages[1].content;
+      const evidence = JSON.parse(text.slice(text.lastIndexOf("\n") + 1));
+      const code = request.messages.length === 4 ? "in_scope" : fixtures.find(([title]) => title === evidence.title)?.[2];
+      const result = request.messages[0].content.includes("内容归组助手") ? { clusterId: null } : request.model === "screen"
+        ? { decision: code === "in_scope" ? "pass" : code === "uncertain" ? "uncertain" : "filter",
+            reasonCode: code === "uncertain" ? "insufficient_signal" : code }
+        : { summary: "整理后的事实摘要：" + evidence.title, qualityScore: 1, qualityRationale: "简短",
+            moderationStatus: "filtered", moderationReason: "low_quality",
+            eventSignature: {}, aggregation: { isAggregation: splitRoundup, mainEvent: null,
+              events: splitRoundup ? ["编译器", "调试器"].map((name) => ({
+                title: name + "增加检查", oneLiner: name + "新增参数检查功能", qualityScore: 1,
+                eventSubject: name, eventAction: "增加", eventObject: "参数检查", eventType: "update",
+              })) : [] } };
+      return Response.json({ id: "offline", model: request.model, created: 1,
+        choices: [{ index: 0, message: { role: "assistant", content: JSON.stringify(result) }, finish_reason: "stop" }] });
+    });
+    vi.stubGlobal("fetch", http);
+    try {
+      const options = { parser: { parseURL: async () => ({ items }) },
+        sourceConfigs: [{ name: "模拟源", rssUrl: "https://sample.invalid/feed", siteUrl: "https://sample.invalid",
+          enabled: true, aiParsingEnabled: true, aggregationEnabled: false }],
+        blacklist: [], articleFetcher, fullTextFetchThreshold: 80, perSourceItemLimit: 20 };
+      await runIngestionWorkflowStagesForTest(options);
+      const rows = await prisma.item.findMany();
+      for (const [title, , code] of fixtures) {
+        const row = rows.find((r) => r.originalTitle === title)!;
+        const rejected = ["marketing", "noise", "out_of_scope"].includes(code);
+        expect(row.status, title).toBe(rejected ? "filtered" : title === "无标题" ? "failed" : "processed");
+        expect(row.filterReason, title).toBe(rejected ? code : null);
+        const { rounds } = JSON.parse(row.interestFilterJson!);
+        if (rejected) expect(rounds).toEqual([{ decision: "filter", reasonCode: code }]);
+        if (code === "invalid") expect(rounds).toEqual([{ failure: "invalid_response" }]);
+        if (title === "开源仓库") expect(rounds.map((r: { decision: string }) => r.decision)).toEqual(["uncertain", "pass"]);
+        if (row.status === "failed") expect(row).toMatchObject({ errorMessage: "未取得可用正文", moderationStatus: "allowed", clusterId: null });
+        if (row.status === "processed") expect(row.qualityScore, title).toBe(1);
+      }
+      expect(calls.filter((c) => c.model === "screen")).toHaveLength(15);
+      expect(calls.filter((c) => c.model === "deep")).toHaveLength(10);
+      expect(articleFetcher).toHaveBeenCalledTimes(11);
+      expect(calls.filter((c) => c.model === "deep").every(({ messages }) =>
+        messages.length === 2 && !/moderation|filtered/.test(messages[0].content) &&
+        messages[1].content.includes(custom) && !messages[1].content.includes("Skip to content"))).toBe(true);
+      const feed = await listFeedItems(resolveFeedFilters({ range: "7d", sort: "score_desc" }), { page: 1, size: 20 });
+      expect(feed.items).toHaveLength(10);
+      items.reverse();
+      await runIngestionWorkflowStagesForTest(options);
+      expect(articleFetcher).toHaveBeenCalledTimes(11);
+      expect(calls).toHaveLength(25);
+      const id = rows.find((r) => r.originalTitle === "教程")!.id;
+      await reanalyzeItem(id);
+      expect((await prisma.item.findUniqueOrThrow({ where: { id } })).status).toBe("processed");
+      await manuallyFilterItem(id);
+      await reanalyzeItem(id);
+      expect(await prisma.item.findUnique({ where: { id } })).toMatchObject({
+        status: "filtered", moderationDetail: "管理员手动过滤",
+      });
+      expect(calls.slice(25).map((c) => c.model)).toEqual(["deep", "deep"]);
+      splitRoundup = true;
+      const parent = rows.find((r) => r.originalTitle === "邮件合集")!;
+      await prisma.source.update({ where: { id: parent.sourceId }, data: { aggregationDetectionEnabled: true } });
+      await reanalyzeItem(parent.id);
+      const children = await prisma.item.findMany({ where: { parentItemId: parent.id } });
+      expect(children).toHaveLength(2);
+      expect(children.every((child) => child.status === "processed" && child.moderationStatus === "allowed")).toBe(true);
+      expect(calls.slice(27).map((c) => c.model)).toEqual(["deep", "deep"]);
+      expect(calls[27].messages[0].content).toContain("资讯内容理解助手");
+      expect(calls[28].messages[0].content).toContain("内容归组助手");
+      expect(articleFetcher).toHaveBeenCalledTimes(11);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("isolates progressive interest checks across concurrent items and reuses fetched evidence", async () => {

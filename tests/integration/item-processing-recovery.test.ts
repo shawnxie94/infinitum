@@ -18,8 +18,8 @@ function buildUnderstandingProvider(overrides: {
   return buildAiProviderMock({
     understandItem: vi.fn().mockResolvedValue({
       translatedTitle: null,
-      moderationStatus: "allowed",
-      moderationReason: null,
+      moderationStatus: "filtered",
+      moderationReason: "marketing",
       moderationDetail: null,
       qualityScore: 82,
       qualityRationale: "recovery mock",
@@ -126,6 +126,7 @@ describe("item processing recovery task", () => {
       where: { id: child.id },
     });
 
+    expect(updatedParent.moderationStatus).toBe("allowed");
     expect(updatedParent.isAggregation).toBe(true);
     expect(updatedParent.aggregationParseStatus).toBe("parsed");
     expect(updatedParent.summaryText).toContain("重分析后的有效摘要");

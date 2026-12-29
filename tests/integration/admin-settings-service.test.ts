@@ -1,3 +1,4 @@
+import { DEFAULT_ITEM_UNDERSTANDING_PROMPT, PREVIOUS_UNDERSTANDING_PROTOCOL } from "@/config/item-understanding";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import {
@@ -8,7 +9,6 @@ import {
   DEFAULT_DAILY_REPORT_REVIEW_PROMPT,
   DEFAULT_DAILY_REPORT_REVIEW_USER_PROMPT_TEMPLATE,
   DEFAULT_ITEM_UNDERSTANDING_USER_PROMPT_TEMPLATE,
-  DEFAULT_ITEM_UNDERSTANDING_PROMPT,
   LEGACY_DEFAULT_CLUSTER_MERGE_PROMPT,
   LEGACY_DEFAULT_ITEM_UNDERSTANDING_PROMPT,
   PREVIOUS_DEFAULT_CLUSTER_MERGE_PROMPT,
@@ -161,14 +161,14 @@ describe("admin settings service", () => {
     });
   });
 
-  it("upgrades the previous default item understanding prompt idempotently", async () => {
+  it.each([PREVIOUS_DEFAULT_ITEM_UNDERSTANDING_PROMPT, PREVIOUS_UNDERSTANDING_PROTOCOL])("upgrades the previous default item understanding prompt idempotently %#", async (previous) => {
     await prisma.promptConfig.create({
       data: {
         id: "prompt-previous-default",
         name: "默认条目理解提示词",
         type: "item_understanding",
         prompt: "正文：{{inputText}}",
-        systemPrompt: PREVIOUS_DEFAULT_ITEM_UNDERSTANDING_PROMPT,
+        systemPrompt: previous,
         isEnabled: true,
         isDefault: true,
       },

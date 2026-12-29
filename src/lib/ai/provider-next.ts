@@ -1,11 +1,10 @@
 import {
   CLUSTER_MERGE_PAIR_ID_OUTPUT_RULE,
-  ITEM_UNDERSTANDING_FIXED_OUTPUT_RULE,
 } from "@/config/prompts";
+import { getAiTaskContract } from "./configured-contracts";
 import { MODEL_API_CIRCUIT_BREAKER_FAILURE_THRESHOLD, MODEL_API_CIRCUIT_BREAKER_OPEN_MS, MODEL_API_CIRCUIT_BREAKER_WINDOW_MS } from "@/config/constants";
 import {
   buildAiUserContent,
-  getAiTaskContract,
   normalizeAiUserInstruction,
 } from "@/lib/ai/contracts";
 import {
@@ -245,7 +244,6 @@ export function createAiProvider(
     eventTypePromptBlock,
     renderQualityRubricPrompt(itemUnderstandingQualityRubric),
     ITEM_UNDERSTANDING_ATTRIBUTION_GUARDRAIL_RULE,
-    ITEM_UNDERSTANDING_FIXED_OUTPUT_RULE,
   ].filter(Boolean).join("\n\n");
   const itemUnderstandingConfig = applySamplingContract("item_understanding", promptOverrides?.itemUnderstanding
     ? { ...resolvedItemUnderstandingConfig, systemPrompt: itemUnderstandingSystemPrompt }

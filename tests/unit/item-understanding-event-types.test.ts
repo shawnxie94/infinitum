@@ -18,9 +18,6 @@ function makeResolver() {
 function fallback(): ItemUnderstandingResult {
   return {
     translatedTitle: null,
-    moderationStatus: "allowed",
-    moderationReason: null,
-    moderationDetail: null,
     qualityScore: 50,
     qualityRationale: "fallback",
     eventSignature: { eventType: null, eventSubject: null, eventAction: null, eventObject: null, eventDate: null },

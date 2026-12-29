@@ -23,7 +23,7 @@ import {
   evaluateStaleContent,
   STALE_CONTENT_MODERATION_REASON,
 } from "@/lib/ingestion/staleness";
-import { buildItemUnderstandingInput } from "@/lib/ingestion/content-input";
+import { articleEvidence, buildItemUnderstandingInput, MISSING_ARTICLE_BODY } from "@/lib/ingestion/content-input";
 import {
   classifyItemProcessingRecoveryReasons,
   clearItemProcessingRetryState,
@@ -280,12 +280,9 @@ function isCompletedExistingItem(existing?: {
     return false;
   }
 
+  if (existing.status === "filtered") return true;
   if (hasRetriableAggregationParse(existing)) {
     return false;
-  }
-
-  if (existing.status === "filtered") {
-    return true;
   }
 
   return existing.status === "processed" && hasSucceededSummary(existing) && hasSucceededAnalysis(existing);
@@ -299,7 +296,10 @@ export function canReuseExistingByUrl(
     existing &&
       lookup &&
       existing.urlHash === lookup.dedupeKeys.urlHash &&
-      isCompletedExistingItem(existing),
+      (isCompletedExistingItem(existing) ||
+        (existing.status === "failed" && existing.errorMessage === MISSING_ARTICLE_BODY &&
+          existing.originalTitle === lookup.originalTitle && existing.rssContent === lookup.rssContent &&
+          existing.rssExcerpt === lookup.rssExcerpt)),
   );
 }
 
@@ -473,7 +473,7 @@ export async function processFeedItem({
       invalidateFeedCache();
     }
   };
-  const contentForFullTextDecision = fullText || rssContent || rssExcerpt || "";
+  const contentForFullTextDecision = articleEvidence(fullText) || articleEvidence(rssContent) || articleEvidence(rssExcerpt);
   const canReuseExistingByUrlResult = Boolean(
     canReuseExistingByUrl(existing, lookup),
   );
@@ -571,6 +571,8 @@ export async function processFeedItem({
     };
   }
 
+  let unusableBody = Boolean(fullText && !articleEvidence(fullText));
+  if (unusableBody) fullText = null;
   const interest = aiParsingEnabled && aiProvider.filterItem && !existing?.restoredByAdminAt &&
     existing?.moderationStatus !== "restored" && !hasActiveSplitChildren
     ? await startInterestFilter({
@@ -622,9 +624,10 @@ export async function processFeedItem({
       };
       const fetchedFullText = await articleFetcher(originalUrl, fetchContext);
       addElapsed(timings, "fullTextFetchMs", fetchStartedAt);
-      fullText = fetchedFullText;
+      fullText = articleEvidence(fetchedFullText) ? fetchedFullText : null;
+      unusableBody ||= Boolean(fetchedFullText && !fullText);
       status = "fetched";
-      fullTextFetched = Boolean(fetchedFullText && fetchedFullText.trim());
+      fullTextFetched = Boolean(fullText);
     } catch (error) {
       addElapsed(timings, "fullTextFetchMs", fetchStartedAt);
       if (signal?.aborted) throw error;
@@ -648,15 +651,26 @@ export async function processFeedItem({
   const screening = await interest?.finish(fullText, ruleFilter.filtered);
   const interestFilterJson = screening?.json;
   signal?.throwIfAborted();
-  if (ruleFilter.filtered || screening?.filtered) {
+  const rejection = screening?.rejection;
+  if (ruleFilter.filtered || rejection) {
     status = "filtered";
     summaryStatus = "pending";
     analysisStatus = "pending";
-    filterReason = ruleFilter.filtered ? ruleFilter.reason : "out_of_scope";
+    filterReason = ruleFilter.filtered ? ruleFilter.reason : rejection ?? null;
     moderationStatus = "filtered";
-    moderationReason = ruleFilter.filtered ? "rule_filter" : "other";
-    moderationDetail = ruleFilter.filtered ? ruleFilter.detail : "条目初筛：不在关注范围内";
-    if (screening?.filtered) aggregationParseStatus = null;
+    moderationReason = ruleFilter.filtered ? "rule_filter" : rejection === "marketing" ? "marketing"
+      : rejection === "noise" ? "low_quality" : "other";
+    moderationDetail = ruleFilter.filtered ? ruleFilter.detail : rejection === "marketing" ? "条目初筛：纯营销"
+      : rejection === "noise" ? "条目初筛：主体无实质内容" : "条目初筛：不在关注范围内";
+    if (rejection) aggregationParseStatus = null;
+  } else if (!hasActiveSplitChildren && !existing?.restoredByAdminAt && !fullText &&
+      !articleEvidence(rssContent) && !articleEvidence(rssExcerpt) &&
+      (unusableBody || Boolean(rssContent || rssExcerpt) || !articleEvidence(originalTitle) ||
+        /^(?:详情|点击查看|阅读全文|无标题|untitled|read more)$/i.test(originalTitle))) {
+    status = "failed";
+    summaryStatus = analysisStatus = "failed";
+    summaryFailed = analysisFailed = true;
+    issues.splice(0, issues.length, MISSING_ARTICLE_BODY);
   } else if (aiParsingEnabled) {
     if (interestFilterJson && (interestFilterJson !== existing?.interestFilterJson || (fullTextFetched && !interest?.needsEvidence))) {
       await saveCheckpoint(interestFilterJson);
@@ -693,9 +707,6 @@ export async function processFeedItem({
         if (translateTitle) {
           translatedTitle = understanding.translatedTitle?.trim() || originalTitle;
         }
-        moderationStatus = understanding.moderationStatus === "restored" ? "allowed" : understanding.moderationStatus;
-        moderationReason = understanding.moderationReason;
-        moderationDetail = understanding.moderationDetail;
         qualityScore = understanding.qualityScore;
         qualityRationale = understanding.qualityRationale;
         eventSignature = understanding.eventSignature;
@@ -869,9 +880,11 @@ export async function processFeedItem({
     summaryText = buildFallbackSummary(rssExcerpt);
     summaryStatus = "pending";
     analysisStatus = "pending";
-    moderationStatus = "allowed";
-    moderationReason = null;
-    moderationDetail = null;
+    if (moderationStatus !== "restored") {
+      moderationStatus = "allowed";
+      moderationReason = null;
+      moderationDetail = null;
+    }
     qualityScore = 50;
     qualityRationale = "AI parsing disabled for this source";
     eventSignature = null;
@@ -961,7 +974,7 @@ export async function processFeedItem({
     }
   }
 
-  if (moderationStatus !== "filtered" && !isAggregation && (!existing?.manualClusterAssignedAt || !stored.clusterId || !affectedClusterId)) {
+  if (status === "processed" && moderationStatus !== "filtered" && !isAggregation && (!existing?.manualClusterAssignedAt || !stored.clusterId || !affectedClusterId)) {
     if (existing?.manualClusterAssignedAt && stored.clusterId) {
       await prisma.item.update({
         where: { id: stored.id },
@@ -1074,7 +1087,7 @@ export async function processFeedItem({
       aggregationEventCount,
       analysisCompleted,
       analysisFailed,
-      analysisFiltered: Boolean(screening?.filtered) || (analysisCompleted && moderationStatus === "filtered"),
+      analysisFiltered: Boolean(screening?.rejection) || (analysisCompleted && moderationStatus === "filtered"),
       updatedExisting: !isNew && moderationStatus !== "filtered",
       fullTextFetchAttempted,
       fullTextFetchReason: fullTextFetchAttempted ? fullTextFetchReason : undefined,

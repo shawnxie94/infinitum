@@ -1,10 +1,10 @@
+import { DEFAULT_ITEM_UNDERSTANDING_PROMPT, PREVIOUS_UNDERSTANDING_PROTOCOL } from "@/config/item-understanding";
 import { JSDOM } from "jsdom";
 import { PromptConfigType } from "@prisma/client";
 
 import {
   DEFAULT_CLUSTER_MERGE_PROMPT,
   DEFAULT_ENTITY_ALIAS_CHECK_PROMPT,
-  DEFAULT_ITEM_UNDERSTANDING_PROMPT,
   LEGACY_DEFAULT_CLUSTER_MERGE_PROMPT,
   LEGACY_DEFAULT_ITEM_UNDERSTANDING_PROMPT,
   PREVIOUS_DEFAULT_CLUSTER_MERGE_PROMPT,
@@ -903,7 +903,7 @@ async function upgradePreviousDefaultItemUnderstandingPrompt() {
     where: {
       type: PromptConfigType.item_understanding,
       isDefault: true,
-      systemPrompt: { in: PREVIOUS_DEFAULT_ITEM_UNDERSTANDING_PROMPT_VARIANTS },
+      systemPrompt: { in: [PREVIOUS_UNDERSTANDING_PROTOCOL, ...PREVIOUS_DEFAULT_ITEM_UNDERSTANDING_PROMPT_VARIANTS] },
     },
     data: {
       systemPrompt: DEFAULT_ITEM_UNDERSTANDING_PROMPT,

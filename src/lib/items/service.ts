@@ -20,7 +20,7 @@ import { invalidateFeedCache } from "@/lib/feed/cache";
 import { invalidateEventBriefingCache } from "@/lib/events/cache";
 import { archiveItemDedupeHistories } from "@/lib/feed/repository";
 import { shouldTranslateTitle } from "@/lib/feed/presentation";
-import { buildItemUnderstandingInput } from "@/lib/ingestion/content-input";
+import { buildItemUnderstandingInput, MISSING_ARTICLE_BODY } from "@/lib/ingestion/content-input";
 import { evaluateStaleContent, STALE_CONTENT_MODERATION_REASON } from "@/lib/ingestion/staleness";
 import { normalizeStoredEventType } from "@/lib/clusters/normalization";
 import { getEventTypeRegistrySnapshot } from "@/lib/event-types/registry";
@@ -76,6 +76,7 @@ async function resolveItemUnderstanding(
   aiProvider: AiProvider,
   item: Item & { source: { name: string } },
 ): Promise<ItemUnderstandingResult> {
+  if (item.status === "failed" && item.errorMessage === MISSING_ARTICLE_BODY) throw new Error(MISSING_ARTICLE_BODY);
   const input = buildItemUnderstandingInput(item);
 
   return aiProvider.understandItem(input, {
@@ -601,11 +602,8 @@ export async function reanalyzeItem(itemId: string, options?: RegenerationOption
     affectedClusterIds.add(previousClusterId);
   }
 
-  const modelModerationStatus = understanding.moderationStatus === "restored"
-    ? "allowed"
-    : understanding.moderationStatus;
   // 时效过时判定与入库主路径保持一致；管理员已恢复的条目不再次打回。
-  const staleness = understanding.diagnostics.analysisValid
+  const staleness = item.moderationStatus !== "filtered" && item.status !== "filtered" && understanding.diagnostics.analysisValid
     ? evaluateStaleContent({
         eventDate: understanding.eventSignature?.eventDate,
         publishedAt: item.publishedAt,
@@ -617,11 +615,11 @@ export async function reanalyzeItem(itemId: string, options?: RegenerationOption
           .join("\n"),
       })
     : null;
-  const moderationStatus = staleness?.stale ? "filtered" : modelModerationStatus;
+  const moderationStatus = staleness?.stale ? "filtered" : item.status === "filtered" ? "filtered" : item.moderationStatus;
   const moderationReason = staleness?.stale
     ? STALE_CONTENT_MODERATION_REASON
-    : understanding.moderationReason;
-  const moderationDetail = staleness?.stale ? staleness.detail : understanding.moderationDetail;
+    : item.moderationReason;
+  const moderationDetail = staleness?.stale ? staleness.detail : item.moderationDetail;
   const stalenessFilterReason = staleness?.stale ? staleness.reason : null;
   const analysisStatus = understanding.diagnostics.analysisValid ? "succeeded" : "failed";
   const summaryStatus = understanding.diagnostics.summaryValid ? "succeeded" : "failed";

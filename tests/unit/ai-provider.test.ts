@@ -47,16 +47,15 @@ describe("maxEvents actual request body", () => {
 });
 
 describe("ai provider", () => {
-  it("understands a regular item in one structured call", async () => {
+  it.each([{}, { moderationStatus: "filtered", moderationReason: "marketing", moderationDetail: 42 }])(
+    "understands a regular item without accepting legacy review fields %j", async (legacy) => {
     const create = vi.fn().mockResolvedValue({
       choices: [{
         message: {
           content: JSON.stringify({
             summary: "OpenAI 发布新的 Agent 工具能力。",
             translatedTitle: "OpenAI 发布 Agent 工具",
-            moderationStatus: "allowed",
-            moderationReason: null,
-            moderationDetail: "包含明确产品发布事实。",
+            ...legacy,
             qualityScore: 88,
             qualityRationale: "事实完整且具有时效性。",
             eventSignature: {
@@ -92,7 +91,8 @@ describe("ai provider", () => {
     expect(create.mock.calls[0]?.[0]?.messages?.[0]?.content).not.toContain("true|false");
     expect(create.mock.calls[0]?.[0]?.messages?.[0]?.content).toContain('"isAggregation":false');
     expect(create.mock.calls[0]?.[0]?.messages?.[0]?.content).toContain('"isAggregation":true');
-    expect(create.mock.calls[0]?.[0]?.messages?.[0]?.content).toContain("页面附加内容不代表正文主体");
+    expect(create.mock.calls[0]?.[0]?.messages?.[0]?.content).not.toMatch(/moderation|filtered/);
+    expect(Object.keys(result).some((key) => key.startsWith("moderation"))).toBe(false);
   });
 
   it.each([
@@ -159,7 +159,7 @@ describe("ai provider", () => {
     const systemPrompt = create.mock.calls[0]?.[0]?.messages?.[0]?.content as string;
     const userPrompt = create.mock.calls[0]?.[0]?.messages?.[1]?.content as string;
     expect(systemPrompt).not.toContain("这是管理员自定义的条目理解提示词。");
-    expect(systemPrompt).toContain("moderationReason 只能是 marketing、low_quality、duplicate_noise、rule_filter、rule_blacklist、other 或 null");
+    expect(systemPrompt).not.toMatch(/moderation|filtered/);
     expect(systemPrompt).not.toContain("{{maxEvents}}");
     expect(userPrompt).toContain("这是管理员自定义的条目理解提示词。");
     expect(userPrompt).toContain("正文内容");

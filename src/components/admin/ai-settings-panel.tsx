@@ -122,7 +122,7 @@ function getUserPromptHelpText(type: ConfigurablePromptType) {
     case "item_filter":
       return "填写关注范围。启用并设为默认后生效。";
     case "item_understanding":
-      return "可以补充希望重点关注的内容类型、判断角度或过滤偏好，例如突出产品进展、识别营销内容，或强调事件影响。";
+      return "可补充摘要侧重点、事实提取或事件拆分要求。";
     case "cluster_summary":
       return "可以补充标题和摘要的表达偏好，例如突出关键进展、主体和结果，或要求标题更简洁、更像新闻标题。";
     case "cluster_match":

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { InvalidFilterResponse, type ItemFilter, type Verdict } from "@/lib/ai/protocols/item-filter";
-import { buildAggregationParsingInput } from "./model-input";
+import { articleEvidence } from "./content-input";
 import type { ParsedFeedItem } from "./types";
 
 const BODY_LIMIT = 28_000;
@@ -8,7 +8,7 @@ const BODY_LIMIT = 28_000;
 type Round = Verdict | { failure: "invalid_response" | "request_failed" | "timeout" };
 
 function clean(text?: string | null) {
-  return buildAggregationParsingInput(text ?? "").replace(/\s+/g, " ").trim();
+  return articleEvidence(text).replace(/\s+/g, " ").trim();
 }
 
 function hasNewEvidence(body: string, known: string[]) {
@@ -65,7 +65,7 @@ export async function startInterestFilter(input: {
       const previous = JSON.parse(input.checkpoint);
       if (previous?.identity === identity(cachedBody) && previous.completed === true) {
         const json = input.checkpoint;
-        return { hasBody, rejected: false, needsEvidence: false, finish: async () => ({ json, filtered: false }) };
+        return { hasBody, rejected: false, needsEvidence: false, finish: async () => ({ json, rejection: null }) };
       }
     } catch {
       // Ignore an unreadable checkpoint.
@@ -76,6 +76,11 @@ export async function startInterestFilter(input: {
     input.signal?.throwIfAborted();
     try {
       const result = await input.run({ evidence, followUp, signal: input.signal });
+      // A title or a failed extraction cannot prove that the entire article is filler.
+      if (result.verdict.decision === "filter" && result.verdict.reasonCode !== "out_of_scope" &&
+          !followUp && !evidence.body && !evidence.summary) {
+        throw new InvalidFilterResponse("缺少主体证据");
+      }
       rounds.push(result.verdict);
       return result;
     } catch (error) {
@@ -91,15 +96,16 @@ export async function startInterestFilter(input: {
     rejected: first?.verdict.decision === "filter",
     needsEvidence,
     async finish(fullText: string | null, blocked: boolean) {
-      let filtered = first?.verdict.decision === "filter";
+      let verdict = first?.verdict;
       const body = fullText === input.fullText ? cachedBody : clean(fullText);
       const supplement = body.slice(0, BODY_LIMIT);
       if (!blocked && needsEvidence && hasNewEvidence(supplement, [summary, rss, input.title])) {
         const second = await ask({ previous: first.response, body: supplement });
-        filtered = second?.verdict.decision === "filter";
+        verdict = second?.verdict;
       }
-      const json = JSON.stringify({ identity: identity(body), rounds, completed: !blocked && !filtered });
-      return { json, filtered };
+      const rejection = verdict?.decision === "filter" ? verdict.reasonCode : null;
+      const json = JSON.stringify({ identity: identity(body), rounds, completed: !blocked && !rejection });
+      return { json, rejection };
     },
   };
 }

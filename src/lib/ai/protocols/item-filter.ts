@@ -2,7 +2,7 @@ import { z } from "zod";
 
 const verdict = z.discriminatedUnion("decision", [
   z.object({ decision: z.literal("pass"), reasonCode: z.literal("in_scope") }).strict(),
-  z.object({ decision: z.literal("filter"), reasonCode: z.literal("out_of_scope") }).strict(),
+  z.object({ decision: z.literal("filter"), reasonCode: z.enum(["out_of_scope", "marketing", "noise"]) }).strict(),
   z.object({ decision: z.literal("uncertain"), reasonCode: z.literal("insufficient_signal") }).strict(),
 ]);
 

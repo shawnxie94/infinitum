@@ -1,3 +1,4 @@
+import { DEFAULT_ITEM_UNDERSTANDING_PROMPT } from "@/config/item-understanding";
 import { DEFAULT_BLACKLIST_KEYWORDS } from "@/config/blacklist";
 import {
   DEFAULT_CLUSTER_MATCH_PROMPT,
@@ -5,7 +6,6 @@ import {
   DEFAULT_CLUSTER_SUMMARY_PROMPT,
   DEFAULT_DAILY_REPORT_PROMPT,
   DEFAULT_DAILY_REPORT_REVIEW_PROMPT,
-  DEFAULT_ITEM_UNDERSTANDING_PROMPT,
 } from "@/config/prompts";
 import { DEFAULT_SOURCE_CONFIGS } from "@/config/sources";
 import type { SourceConfig } from "@/lib/feed/types";

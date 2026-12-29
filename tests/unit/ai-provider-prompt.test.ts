@@ -1,11 +1,10 @@
+import { DEFAULT_ITEM_UNDERSTANDING_PROMPT } from "@/config/item-understanding";
 import { describe, expect, it, vi } from "vitest";
 
 import { createAiProvider } from "@/lib/ai/provider-next";
 import { makeClusterMergePairRef } from "@/lib/ai/protocols/cluster";
 import { createAiSdkTransport, normalizeUsage } from "@infinitum/ai/provider/transports";
 import {
-  DEFAULT_ITEM_UNDERSTANDING_PROMPT,
-  ITEM_UNDERSTANDING_FIXED_OUTPUT_RULE,
   PREV2_DEFAULT_ITEM_UNDERSTANDING_PROMPT,
   PREVIOUS_DEFAULT_ITEM_UNDERSTANDING_PROMPT_VARIANTS,
 } from "@/config/prompts";
@@ -216,7 +215,7 @@ describe("ai provider quality rubric integration", () => {
     expect(systemPrompt).toContain("qualityScore 评分标准");
     expect(systemPrompt).toContain("aggregation.events 中每个子事件都必须返回 qualityBreakdown");
     expect(systemPrompt).toContain("事实密度（满分 30 分");
-    expect(systemPrompt).toContain(ITEM_UNDERSTANDING_FIXED_OUTPUT_RULE);
+    expect(systemPrompt).not.toMatch(/moderation|filtered/);
     // 系统提示词以代码契约为底，持久化 systemPrompt 是遗留数据不得透传。
     expect(systemPrompt.startsWith("你是资讯内容理解助手")).toBe(true);
     expect(systemPrompt).not.toContain("legacy prompt text that must be ignored");

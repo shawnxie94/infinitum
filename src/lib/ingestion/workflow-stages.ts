@@ -3,6 +3,7 @@ import type { DomainTaskContext } from "@infinitum/ai/orchestration/task-definit
 import { createClusterAssignmentCoordinator } from "@/lib/clusters/helpers";
 import { executeClusterMerge, recomputeCluster } from "@/lib/clusters/service";
 import { refreshClusterFeedStatsSafely } from "@/lib/clusters/feed-stats";
+import { MISSING_ARTICLE_BODY } from "./content-input";
 import { prisma } from "@/lib/db";
 import { invalidateFeedCache } from "@/lib/feed/cache";
 import { invalidateEventBriefingCache } from "@/lib/events/cache";
@@ -603,7 +604,7 @@ async function runItemProcessingStage(
           if (preparedItem.backlogId) await prisma.ingestionBacklog.deleteMany({ where: { urlHash: preparedItem.backlogId } });
           return;
         }
-        if (preparedItem.backlogId && result.status !== "failed") {
+        if (preparedItem.backlogId && (result.status !== "failed" || result.errorMessage === MISSING_ARTICLE_BODY)) {
           await prisma.ingestionBacklog.deleteMany({ where: { urlHash: preparedItem.backlogId } });
         }
         accumulateItemTimelineMetrics(timelineCounters, result);
