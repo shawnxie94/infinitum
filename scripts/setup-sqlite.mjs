@@ -60,7 +60,7 @@ function makeSqliteSchemaIdempotent(sql) {
     // its index after applyAdditiveSchemaUpgrades() so legacy volumes do not
     // fail before the column can be added.
     .replace(/^CREATE INDEX "daily_reports_currentRevisionId_idx".*;\n?/gm, "")
-    .replace(/^CREATE INDEX "ai_request_receipts_taskRunId_stepId_logicalCallSlot_status_idx".*;\n?/gm, "")
+    .replace(/^CREATE INDEX "ai_request_receipts_(?:taskRunId_stepId_logicalCallSlot_status|responseExpiresAt)_idx".*;\n?/gm, "")
     .replace(/^CREATE TABLE /gm, "CREATE TABLE IF NOT EXISTS ")
     .replace(/^CREATE UNIQUE INDEX /gm, "CREATE UNIQUE INDEX IF NOT EXISTS ")
     .replace(/^CREATE INDEX /gm, "CREATE INDEX IF NOT EXISTS ");
@@ -748,7 +748,8 @@ function applyAdditiveSchemaUpgrades() {
     addColumnIfMissing("ai_request_receipts", "responseDigest", "TEXT");
     addColumnIfMissing("ai_request_receipts", "parseSucceeded", "BOOLEAN");
     runSqlite([dbPath], {
-      input: 'CREATE INDEX IF NOT EXISTS "ai_request_receipts_taskRunId_stepId_logicalCallSlot_status_idx" ON "ai_request_receipts"("taskRunId", "stepId", "logicalCallSlot", "status");\n',
+      input: 'CREATE INDEX IF NOT EXISTS "ai_request_receipts_taskRunId_stepId_logicalCallSlot_status_idx" ON "ai_request_receipts"("taskRunId", "stepId", "logicalCallSlot", "status");\n' +
+        'CREATE INDEX IF NOT EXISTS "ai_request_receipts_responseExpiresAt_idx" ON "ai_request_receipts"("responseExpiresAt");\n',
     });
   }
   addColumnIfMissing("prompt_configs", "templateMigrationAuditJson", "TEXT");

@@ -156,14 +156,22 @@ function readDailyChatRequestLimitStrict(): ReturnType<typeof resolveEnvDailyCha
 }
 
 let lastRetentionSweepAt = 0;
+let retentionSweepInFlight = false;
 
-async function sweepExpiredRawPayloads(client: TransactionClient, now: Date) {
-  if (now.getTime() - lastRetentionSweepAt < RETENTION_SWEEP_INTERVAL_MS) return;
+async function sweepExpiredRawPayloads(now: Date) {
+  if (retentionSweepInFlight || now.getTime() - lastRetentionSweepAt < RETENTION_SWEEP_INTERVAL_MS) return;
+  retentionSweepInFlight = true;
   lastRetentionSweepAt = now.getTime();
-  await client.aiRequestReceipt.updateMany({
-    where: { responseExpiresAt: { lt: now }, responseRaw: { not: null } },
-    data: { responseRaw: null, responseTruncated: false, responseDigest: null, eligibleAttempt: null },
-  });
+  try {
+    await prisma.aiRequestReceipt.updateMany({
+      where: { responseExpiresAt: { lt: now }, responseRaw: { not: null } },
+      data: { responseRaw: null, responseTruncated: false, responseDigest: null, eligibleAttempt: null },
+    });
+  } catch {
+    // Maintenance is best-effort. Retry on the next eligible admission.
+  } finally {
+    retentionSweepInFlight = false;
+  }
 }
 
 /** 原子准入：单条 upsert 在 SQLite 写串行下跨进程安全；0 变更 = 预算拒绝。 */
@@ -366,7 +374,6 @@ export function createRequestAudit(
           }
           const limit = readDailyChatRequestLimitStrict();
           await admitRequest(tx, limit, now);
-          await sweepExpiredRawPayloads(tx, now);
           await tx.aiRequestReceipt.create({
             data: {
               ...base,
@@ -378,8 +385,9 @@ export function createRequestAudit(
               } : {}),
             },
           });
-        });
+        }, { maxWait: 20_000, timeout: 10_000 });
         if (result instanceof UnresolvedAttemptBlockError) throw result;
+        void sweepExpiredRawPayloads(now);
         return result;
       } catch (error) {
         if (error instanceof RequestBudgetExceededError || error instanceof UnresolvedAttemptBlockError) {
@@ -393,7 +401,7 @@ export function createRequestAudit(
           throw error;
         }
         throw new RequestAuditStorageError(
-          `AI 请求预算准入/回执持久化失败，已阻止付费派发: ${error instanceof Error ? error.message : String(error)}`,
+          "AI 请求预算准入/回执持久化失败，已阻止付费派发。",
           error,
         );
       }

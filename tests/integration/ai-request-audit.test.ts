@@ -456,10 +456,51 @@ describe("AI 请求审计（集成）", () => {
     } finally {
       vi.useRealTimers();
     }
-    const receipt = await prisma.aiRequestReceipt.findUnique({ where: { requestId: context.requestId } });
-    expect(receipt?.responseRaw).toBeNull();
-    expect(receipt?.status).toBe("succeeded");
-    expect(receipt?.operation).toBe("cluster_summary");
+    await vi.waitFor(async () => {
+      const receipt = await prisma.aiRequestReceipt.findUnique({ where: { requestId: context.requestId } });
+      expect(receipt?.responseRaw).toBeNull();
+      expect(receipt?.status).toBe("succeeded");
+      expect(receipt?.operation).toBe("cluster_summary");
+    });
+  });
+
+  it("单连接排队的三路准入不等待清扫，清扫跨窗口单飞且失败隔离", async () => {
+    const locked = Promise.withResolvers<void>();
+    const unlock = Promise.withResolvers<void>();
+    const sweep = Promise.withResolvers<{ count: number }>();
+    const holder = prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`UPDATE ai_request_receipts SET responseRaw=NULL WHERE 0`;
+      locked.resolve();
+      await unlock.promise;
+    });
+    await locked.promise;
+    const audit = createRequestAudit();
+    const transaction = vi.spyOn(prisma, "$transaction");
+    const update = vi.spyOn(prisma.aiRequestReceipt, "updateMany")
+      .mockReturnValueOnce(sweep.promise as ReturnType<typeof prisma.aiRequestReceipt.updateMany>);
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 30 * 60_000 });
+    try {
+      const pending = Promise.all(Array.from({ length: 3 }, () => audit.beforeDispatch(createContext())));
+      unlock.resolve();
+      await holder;
+      await pending;
+      expect(transaction).toHaveBeenCalledTimes(3);
+      for (const [, options] of transaction.mock.calls) {
+        expect(options).toMatchObject({ maxWait: 20_000, timeout: 10_000 });
+      }
+      expect(await prisma.aiRequestReceipt.count({ where: { status: "in_flight" } })).toBe(3);
+      vi.setSystemTime(Date.now() + 11 * 60_000);
+      await audit.beforeDispatch(createContext());
+      expect(update).toHaveBeenCalledTimes(1);
+      sweep.reject(new Error("cleanup failed"));
+      await audit.beforeDispatch(createContext());
+      await audit.beforeDispatch(createContext());
+      expect(update).toHaveBeenCalledTimes(2);
+    } finally {
+      unlock.resolve();
+      sweep.resolve({ count: 0 });
+      vi.useRealTimers();
+    }
   });
 });
 

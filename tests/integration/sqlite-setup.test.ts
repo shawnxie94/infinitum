@@ -71,10 +71,21 @@ describe("sqlite setup", () => {
     const db = path.join(dir, "legacy.db");
     const setup = () => execFileSync("node", ["scripts/setup-sqlite.mjs", db]);
     setup();
+    const expiryIndex = "ai_request_receipts_responseExpiresAt_idx";
+    function checkExpiryPlan() {
+      const plan = runSqlite(db, `EXPLAIN QUERY PLAN UPDATE ai_request_receipts SET responseRaw=NULL
+        WHERE responseExpiresAt < ? AND responseRaw IS NOT NULL`);
+      expect(plan).toContain(`USING INDEX ${expiryIndex}`);
+      expect(plan).not.toContain("SCAN ai_request_receipts");
+    }
+    checkExpiryPlan();
+    setup();
+    checkExpiryPlan();
     const index = "ai_request_receipts_taskRunId_stepId_logicalCallSlot_status_idx";
     const columns = ["logicalCallSlot", "reuseFingerprint", "stepAttempt", "eligibleAttempt",
       "claimedAttempt", "responseDigest", "parseSucceeded"];
     runSqlite(db, `
+      DROP INDEX "${expiryIndex}";
       DROP INDEX "${index}";
       ${columns.map(key => `ALTER TABLE ai_request_receipts DROP COLUMN "${key}";`).join("\n")}
       INSERT INTO ai_request_receipts
@@ -83,6 +94,7 @@ describe("sqlite setup", () => {
     `);
     for (let i = 0; i < 2; i++) {
       setup();
+      checkExpiryPlan();
       expect(runSqlite(db, `SELECT count(*) FROM ai_request_receipts WHERE responseRaw='{}'
         AND ${columns.map(key => `${key} IS NULL`).join(" AND ")}`)).toBe("1");
       expect(runSqlite(db, `SELECT count(*) FROM sqlite_master WHERE name='${index}'`)).toBe("1");

@@ -8,7 +8,8 @@ import { describe, expect, it, vi } from "vitest";
 
 import { createAiProvider } from "@/lib/ai/provider-next";
 import { makeClusterMergePairRef } from "@/lib/ai/protocols/cluster";
-import { createAiSdkTransport, normalizeUsage } from "@infinitum/ai/provider/transports";
+import { RequestAuditStorageError } from "@/lib/ai/request-audit";
+import { createAiSdkTransport, normalizeUsage, TransportAdmissionError } from "@infinitum/ai/provider/transports";
 import {
   PREV2_DEFAULT_ITEM_UNDERSTANDING_PROMPT,
   PREVIOUS_DEFAULT_ITEM_UNDERSTANDING_PROMPT_VARIANTS,
@@ -542,6 +543,29 @@ describe("条目初筛请求与判定", () => {
       ]);
     } finally {
       vi.unstubAllGlobals();
+    }
+  });
+
+  it.each(["P2028", "P2028-SENSITIVE"])("准入失败放行且仅记录安全字段 %s", async (code) => {
+    const secret = "SENSITIVE https://example.org/private sk-SENSITIVE";
+    const cause = Object.assign(new Error(secret), { code });
+    const error = new TransportAdmissionError("audit_storage", secret, new RequestAuditStorageError(secret, cause));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const first = await startInterestFilter({
+        run: async () => { throw error; }, item: {}, title: secret, source: secret,
+        rssContent: secret, rssExcerpt: null, fullText: secret, threshold: 80,
+      });
+      const result = await first.finish(secret, false);
+      expect(result.rejection).toBeNull();
+      expect(JSON.parse(result.json).rounds).toEqual([{ failure: "request_failed" }]);
+      expect(warn.mock.calls).toEqual([[JSON.stringify({
+        round: 1, failure: "request_failed", errorName: "TransportAdmissionError",
+        admissionReason: "audit_storage", errorCode: code === "P2028" ? code : undefined,
+      })]]);
+      expect(JSON.stringify(warn.mock.calls) + result.json).not.toContain("SENSITIVE");
+    } finally {
+      warn.mockRestore();
     }
   });
 

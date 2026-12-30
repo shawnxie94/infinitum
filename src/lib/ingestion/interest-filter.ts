@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { TransportAdmissionError } from "@infinitum/ai/provider/transports";
 import { InvalidFilterResponse, type ItemFilter, type Verdict } from "@/lib/ai/protocols/item-filter";
 import { articleEvidence } from "./content-input";
 import type { ParsedFeedItem } from "./types";
@@ -6,6 +7,15 @@ import type { ParsedFeedItem } from "./types";
 const BODY_LIMIT = 28_000;
 
 type Round = Verdict | { failure: InvalidFilterResponse["failure"] | "request_failed" | "timeout" };
+
+function prismaErrorCode(error: unknown) {
+  // TransportAdmissionError → RequestAuditStorageError → Prisma error.
+  for (let depth = 0; depth < 3 && error && typeof error === "object"; depth++) {
+    const { code, cause } = error as { code?: unknown; cause?: unknown };
+    if (typeof code === "string" && /^P[0-9]{4}$/.test(code)) return code;
+    error = cause;
+  }
+}
 
 function clean(text?: string | null) {
   return articleEvidence(text).replace(/\s+/g, " ").trim();
@@ -85,8 +95,22 @@ export async function startInterestFilter(input: {
       return result;
     } catch (error) {
       input.signal?.throwIfAborted();
-      rounds.push({ failure: error instanceof InvalidFilterResponse ? error.failure
-        : error instanceof Error && /timeout|timed out/i.test(error.name + error.message) ? "timeout" : "request_failed" });
+      if (error instanceof InvalidFilterResponse) {
+        rounds.push({ failure: error.failure });
+        return;
+      }
+      const failure = error instanceof Error && /timeout|timed out/i.test(error.name + error.message)
+        ? "timeout" : "request_failed";
+      rounds.push({ failure });
+      const admission = error instanceof TransportAdmissionError ? error : undefined;
+      console.warn(JSON.stringify({
+        round: rounds.length,
+        failure,
+        errorName: admission ? "TransportAdmissionError" : error instanceof Error ? "Error" : "Unknown",
+        admissionReason: admission && ["audit_storage", "budget_exhausted", "unresolved_outcome"].includes(admission.reason)
+          ? admission.reason : undefined,
+        errorCode: prismaErrorCode(error),
+      }));
     }
   }
   const first = await ask();

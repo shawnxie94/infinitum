@@ -590,6 +590,7 @@ model AiRequestReceipt {
   @@index([taskRunId, status])
   @@index([status, createdAt])
   @@index([createdAt])
+  @@index([responseExpiresAt])
   @@map("ai_request_receipts")
 }
 
