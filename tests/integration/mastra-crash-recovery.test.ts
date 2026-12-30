@@ -62,6 +62,14 @@ describe("Mastra LibSQL crash recovery", () => {
     crashedWorker.kill("SIGKILL");
     await once(crashedWorker, "exit");
 
+    const { pruneTerminalWorkflowSnapshots } = await import("@/lib/items/service");
+    const db = new PrismaClient({ datasourceUrl: `file:${databasePath}` });
+    try {
+      expect(await db.$executeRaw`UPDATE mastra_workflow_snapshot SET updatedAt='2020-01-01T00:00:00.000Z'`).toBe(1);
+      expect(await pruneTerminalWorkflowSnapshots({ db })).toMatchObject({ deleted: 0, bytes: 0 });
+    } finally {
+      await db.$disconnect();
+    }
     const attempts = [1, 2];
     if (beforeUsage) {
       const interrupted = launchRecoveryProcess(databasePath, taskRunId, markerPath, "interrupt");

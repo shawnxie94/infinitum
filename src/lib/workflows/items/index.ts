@@ -15,8 +15,7 @@ import {
   resolveAiProvider,
   type ItemRegenerationInput,
   type RegenerationTarget,
-  pruneExpiredWorkflowSnapshots,
-  WORKFLOW_SNAPSHOT_RETENTION_DAYS,
+  pruneTerminalWorkflowSnapshots,
 } from "@/lib/items/service";
 import { createTaskAiUsageTracker } from "@/lib/tasks/ai-usage";
 import { updateTaskRun } from "@/lib/tasks/service";
@@ -163,9 +162,11 @@ export function createItemCleanupWorkflowDefinition(): DomainTaskDefinition {
         replayPolicy: "at_least_once",
         execute: async (input, context) => {
           const payload = input as ItemCleanupStagePayload;
-          const prunedSnapshots = await pruneExpiredWorkflowSnapshots();
+          const { deleted: prunedSnapshots, days } = await pruneTerminalWorkflowSnapshots({
+            checkCancellation: context.checkCancellation,
+          });
           await context.projectProgress?.(
-            `__mastra_stage_summary__${context.stepId}\n清理运行快照 ${prunedSnapshots} 份（保留 ${WORKFLOW_SNAPSHOT_RETENTION_DAYS} 天内）`,
+            `__mastra_stage_summary__${context.stepId}\n清理运行快照 ${prunedSnapshots} 份（保留 ${days} 天内）`,
           );
           return { ...payload, prunedSnapshots };
         },

@@ -477,6 +477,12 @@ describe("Mastra staged task workflows", () => {
     const sourceFetch = timeline.find((node) => node.key === "source_fetch");
 
     expect(result.status).toBe("succeeded");
+    const [snapshot] = await prisma.$queryRaw<{ source: bigint; processed: bigint; final: bigint }[]>`
+      SELECT json_array_length(snapshot, '$.context."ingestion-source_sync".output.payload.preparedItems') AS source,
+             json_array_length(snapshot, '$.context."ingestion-item_processing".output.payload.preparedItems') AS processed,
+             json_array_length(snapshot, '$.result.payload.preparedItems') AS final
+      FROM mastra_workflow_snapshot WHERE workflow_name='ingestion' AND run_id=${result.runId}`;
+    expect(snapshot).toEqual({ source: BigInt(1), processed: BigInt(0), final: BigInt(0) });
     expect(sourceFetch?.metrics).toContainEqual({ label: "抓取源", value: 1 });
     expect(sourceFetch?.metrics).toContainEqual({ label: "抓取内容", value: 1 });
     expect(timeline).toHaveLength(6);

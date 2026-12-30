@@ -1663,21 +1663,27 @@ describe("/api/feed", () => {
     }
   });
 
-  it("surfaces a cluster when full-text search matches only one child body", async () => {
+  it.each(["fullText", "rssContent"])("matches quoted phrases in clustered and single %s bodies", async field => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-04-10T12:00:00.000Z"));
 
     try {
       await prisma.item.update({
         where: { id: "item-a1" },
-        data: { fullText: "A unique bodyneedle appears only in this clustered article." },
+        data: { [field]: 'A unique "bodyneedle" phrase.' },
       });
       const { GET } = await import("@/app/api/feed/route");
-      const response = await GET(new Request("http://localhost/api/feed?range=7d&title=bodyneedle"));
+      await prisma.item.update({
+        where: { id: "item-timezone-created" },
+        data: { [field]: 'Another unique "bodyneedle" phrase.' },
+      });
+      const phrase = encodeURIComponent('unique "bodyneedle"');
+      const response = await GET(new Request(`http://localhost/api/feed?range=7d&title=${phrase}`));
       const json = await response.json();
       const cluster = json.items.find((item: { id: string }) => item.id === "cluster-a");
 
-      expect(json.pagination.total).toBe(1);
+      expect(json.pagination.total).toBe(2);
+      expect(json.items.some((item: { id: string }) => item.id === "item-timezone-created")).toBe(true);
       expect(cluster).toMatchObject({ type: "cluster", itemCount: 1, hasMoreItems: false });
       expect(cluster.itemsPreview.map((item: { id: string }) => item.id)).toEqual(["item-a1"]);
     } finally {

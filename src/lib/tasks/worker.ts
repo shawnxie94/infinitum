@@ -1,7 +1,8 @@
 import type { BackgroundTaskRun } from "@prisma/client";
 
 import { DEFAULT_POLL_INTERVAL_MS, DEFAULT_TASK_STALE_MS, MINUTE_MS } from "@/config/constants";
-import { prisma } from "@/lib/db";
+import { pruneTerminalWorkflowSnapshots } from "@/lib/items/service";
+import { initializeSqliteRuntimePragmas, prisma } from "@/lib/db";
 import { activeRecoveryIds, restartActiveAiWorkflowRuns, withStartupRecovery } from "@/lib/ai-orchestration/runtime";
 import { enqueueItemProcessingRecoveryTask } from "@/lib/items/processing-recovery";
 import { dispatchTaskRun } from "@/lib/tasks/routing";
@@ -369,7 +370,7 @@ export async function runWorkerCycle(options?: {
 export async function recoverWorkerStartupTasks(
   now = new Date(),
   restartActiveRuns: () => Promise<void> = restartActiveAiWorkflowRuns,
-  options: { skipWorkflowResume?: boolean } = {},
+  options: { skipWorkflowResume?: boolean; onRecovered?: () => void } = {},
 ) {
   // Honor cross-process cancellation before resuming any persisted workflow.
   await recoverStaleTaskRuns(now, { cancellationRequestsOnly: true });
@@ -383,7 +384,7 @@ export async function recoverWorkerStartupTasks(
   // the monitor row.
   // 启动恢复限时：resume 卡在慢 workflow（如上游超时风暴）时不能拖死主循环启动；
   // 超时后 resume 在后台自行收尾（lifecycle sink 投影终态），主循环立即接管调度。
-  const resumePromise = withStartupRecovery(restartActiveRuns);
+  const resumePromise = withStartupRecovery(restartActiveRuns).then(options.onRecovered);
   // grace 计时器必须 unref：race 胜出后（resume 快速完成），残留 timer 会阻塞
   // 短命进程（如 crash-recovery fixture 子进程）的事件循环直至超时。
   await Promise.race([resumePromise, sleepUnrefed(WORKER_STARTUP_RECOVERY_GRACE_MS)]);
@@ -403,8 +404,13 @@ export async function startWorkerLoop(options?: {
   // Compose currently runs one worker process; it owns startup recovery for the
   // shared Mastra/SQLite store before normal queue polling begins.
   const { initializeRuntime } = await import("@/lib/settings/runtime-service");
+  await initializeSqliteRuntimePragmas();
   await initializeRuntime();
-  await recoverWorkerStartupTasks();
+  // The grace timer may win while recovery continues in the background.
+  let nextMaintenance = Infinity;
+  await recoverWorkerStartupTasks(new Date(), restartActiveAiWorkflowRuns, {
+    onRecovered: () => { nextMaintenance = Date.now(); },
+  });
 
   // 看护循环与任务执行并行：任务执行期间主 cycle 不运行，
   // 没有 watchdog 时一个长任务会阻塞 stale 回收与全部整点调度。
@@ -416,6 +422,15 @@ export async function startWorkerLoop(options?: {
 
   try {
     while (true) {
+      if (Date.now() >= nextMaintenance && !activeRecoveryIds().length) {
+        nextMaintenance = Date.now() + 24 * 60 * MINUTE_MS;
+        try {
+          const { deleted, bytes } = await pruneTerminalWorkflowSnapshots();
+          if (deleted) console.info("[Worker] Pruned workflow snapshots", { deleted, bytes });
+        } catch (error) {
+          console.error("[Worker] Snapshot maintenance failed", error);
+        }
+      }
       await runWorkerCycle({
         executeTaskRun: options?.executeTaskRun,
       });

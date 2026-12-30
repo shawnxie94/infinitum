@@ -959,7 +959,7 @@ describe("sqlite setup", () => {
     expect(runSqlite(dbPath, `SELECT COUNT(*) FROM "items_fts" WHERE "rowid" = (SELECT "rowid" FROM "items" WHERE "id" = 'item-understanding-upgrade')`)).toBe("1");
   }, 20_000);
 
-  it("restores lost FTS triggers and backfills missing index rows on an existing volume", () => {
+  it.each(["legacy", "missing", "stale"])("repairs %s FTS definitions and preserves external-content sync", variant => {
     const tempDir = mkdtempSync(path.join(os.tmpdir(), "infinitum-sqlite-fts-repair-"));
     const dbPath = path.join(tempDir, "fts-repair.db");
 
@@ -989,7 +989,16 @@ describe("sqlite setup", () => {
         'https://repair.example.com/item', 'item-fts-repair', 'QuantumLeap Release', CURRENT_TIMESTAMP,
         'processed', 'allowed', 50, 'existing', 'en', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
       );
-      DELETE FROM "items_fts" WHERE rowid NOT IN (SELECT rowid FROM "items_fts" LIMIT 1);
+      ${variant === "legacy" ? `
+        DROP TABLE items_fts;
+        CREATE VIRTUAL TABLE items_fts USING fts5(originalTitle, translatedTitle, author, rssExcerpt,
+          rssContent, fullText, summaryText, tokenize='trigram');
+        INSERT INTO items_fts(rowid,originalTitle) SELECT rowid,originalTitle FROM items;
+      ` : variant === "stale" ? `
+        CREATE TRIGGER items_fts_ai AFTER INSERT ON items BEGIN SELECT 1; END;
+        CREATE TRIGGER items_fts_au AFTER UPDATE ON items BEGIN SELECT 1; END;
+        CREATE TRIGGER items_fts_ad AFTER DELETE ON items BEGIN SELECT 1; END;
+      ` : ""}
     `);
 
     execFileSync("node", ["scripts/setup-sqlite.mjs", dbPath], {
@@ -998,10 +1007,27 @@ describe("sqlite setup", () => {
     });
 
     expect(runSqlite(dbPath, `SELECT COUNT(*) FROM "sqlite_master" WHERE "type" = 'trigger' AND "name" LIKE 'items_fts_%'`)).toBe("3");
-    expect(runSqlite(dbPath, `SELECT COUNT(*) FROM "items_fts"`)).toBe(
-      runSqlite(dbPath, `SELECT COUNT(*) FROM "items"`),
-    );
-    expect(runSqlite(dbPath, `SELECT COUNT(*) FROM "items_fts" WHERE "originalTitle" = 'QuantumLeap Release'`)).toBe("1");
+    const matches = (word: string) => runSqlite(dbPath, `SELECT count(*) FROM items_fts WHERE items_fts MATCH '${word}'`);
+    expect(matches("QuantumLeap")).toBe("1");
+    expect(runSqlite(dbPath, "SELECT count(*) FROM sqlite_master WHERE name='items_fts_content'")).toBe("0");
+    runSqlite(dbPath, "INSERT INTO items_fts(items_fts,rank) VALUES('automerge',7)");
+    const version = runSqlite(dbPath, "SELECT hex(block) FROM items_fts_data WHERE id=10");
+    execFileSync("node", ["scripts/setup-sqlite.mjs", dbPath]);
+    expect(runSqlite(dbPath, "SELECT v FROM items_fts_config WHERE k='automerge'")).toBe("7");
+    expect(runSqlite(dbPath, "SELECT hex(block) FROM items_fts_data WHERE id=10")).toBe(version);
+    runSqlite(dbPath, `UPDATE items SET originalTitle='ChangedTitle', fullText='BodyOnlyToken', rowid=500 WHERE id='item-fts-repair'`);
+    expect(matches("QuantumLeap")).toBe("0");
+    expect(matches("BodyOnlyToken")).toBe("1");
+    runSqlite(dbPath, `
+      UPDATE items SET fullText=NULL WHERE id='item-fts-repair';
+      VACUUM;
+      INSERT INTO items_fts(items_fts) VALUES('rebuild');
+      INSERT INTO items_fts(items_fts,rank) VALUES('integrity-check',1);
+    `);
+    expect(matches("BodyOnlyToken")).toBe("0");
+    expect(matches("ChangedTitle")).toBe("1");
+    runSqlite(dbPath, "DELETE FROM items WHERE id='item-fts-repair'");
+    expect(matches("ChangedTitle")).toBe("0");
   }, 20_000);
 
   it("does not rerun cluster feed stats backfill or earliestCreatedAt backfill after clusters have been initialized", () => {

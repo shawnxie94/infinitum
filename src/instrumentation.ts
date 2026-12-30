@@ -6,6 +6,8 @@ export async function register() {
     const { configureFetchProxyFromEnv } = await import("@/lib/http/proxy");
     const { initializeRuntime } = await import("@/lib/settings/runtime-service");
     configureFetchProxyFromEnv();
+    const { initializeSqliteRuntimePragmas } = await import("@/lib/db");
+    await initializeSqliteRuntimePragmas();
     await initializeRuntime();
   }
 }

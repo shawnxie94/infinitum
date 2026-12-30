@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { ItemStatus } from "@prisma/client";
 
+import { pruneTerminalWorkflowSnapshots } from "@/lib/items/service";
 import { prisma } from "@/lib/db";
 import { invalidateFeedCache } from "@/lib/feed/cache";
 import { triggerTaskWorkflow } from "@/lib/ai-orchestration/runtime";
@@ -102,19 +103,37 @@ describe("item cleanup workflow", () => {
   it("prunes expired Mastra workflow snapshots while keeping recent ones", async () => {
     const now = new Date();
     const oldIso = new Date(now.getTime() - 30 * ONE_DAY_MS).toISOString();
-    const recentIso = now.toISOString();
-
-    await prisma.$executeRaw`DELETE FROM mastra_workflow_snapshot WHERE run_id IN ('run-expired', 'run-recent')`;
-    await prisma.$executeRaw`INSERT INTO mastra_workflow_snapshot (workflow_name, run_id, resourceId, snapshot, createdAt, updatedAt) VALUES ('ingestion', 'run-expired', 'item_cleanup', '{}', ${oldIso}, ${oldIso})`;
-    await prisma.$executeRaw`INSERT INTO mastra_workflow_snapshot (workflow_name, run_id, resourceId, snapshot, createdAt, updatedAt) VALUES ('ingestion', 'run-recent', 'item_cleanup', '{}', ${recentIso}, ${recentIso})`;
-
+    const expiredTask = await createTaskRun();
+    const { runId } = await triggerTaskWorkflow("item_cleanup", expiredTask.id);
+    const key = () => prisma.$queryRaw<{ status: string }[]>`
+      SELECT json_extract(snapshot, '$.status') AS status FROM mastra_workflow_snapshot
+      WHERE workflow_name='item_cleanup' AND run_id=${runId}`;
+    expect(await key()).toEqual([{ status: "success" }]);
+    const [original] = await prisma.$queryRaw<{ body: string }[]>`
+      SELECT json(snapshot) AS body FROM mastra_workflow_snapshot WHERE run_id=${runId}`;
+    for (const status of ["unknown", "running", "suspended", "waiting", "paused", null]) {
+      const body = status ? JSON.stringify({ ...JSON.parse(original.body), status }) : "{broken";
+      await prisma.$executeRaw`UPDATE mastra_workflow_snapshot SET snapshot=${body}, updatedAt=${oldIso} WHERE run_id=${runId}`;
+      expect((await pruneTerminalWorkflowSnapshots()).deleted).toBe(0);
+    }
+    await prisma.$executeRaw`UPDATE mastra_workflow_snapshot SET snapshot=jsonb(${original.body}) WHERE run_id=${runId}`;
+    await prisma.backgroundTaskRun.update({ where: { id: expiredTask.id }, data: { status: "running" } });
+    expect((await pruneTerminalWorkflowSnapshots()).deleted).toBe(0);
+    await prisma.backgroundTaskRun.update({ where: { id: expiredTask.id }, data: { status: "succeeded" } });
+    let checks = 0;
+    expect((await pruneTerminalWorkflowSnapshots({
+      checkCancellation: async () => {
+        if (++checks === 2) {
+          await prisma.$executeRaw`UPDATE mastra_workflow_snapshot SET updatedAt=${now.toISOString()} WHERE run_id=${runId}`;
+        }
+      },
+    })).deleted).toBe(0);
+    expect(await key()).toHaveLength(1);
+    await prisma.$executeRaw`UPDATE mastra_workflow_snapshot SET updatedAt=${oldIso} WHERE run_id=${runId}`;
     const taskRun = await createTaskRun();
-    await triggerTaskWorkflow("item_cleanup", taskRun.id);
-
-    const expired = await prisma.$queryRaw<{ run_id: string }[]>`SELECT run_id FROM mastra_workflow_snapshot WHERE run_id = 'run-expired'`;
-    const recent = await prisma.$queryRaw<{ run_id: string }[]>`SELECT run_id FROM mastra_workflow_snapshot WHERE run_id = 'run-recent'`;
-    expect(expired).toHaveLength(0);
-    expect(recent).toHaveLength(1);
+    const recent = await triggerTaskWorkflow("item_cleanup", taskRun.id);
+    expect(await key()).toHaveLength(0);
+    expect(await prisma.$queryRaw`SELECT run_id FROM mastra_workflow_snapshot WHERE run_id=${recent.runId}`).toHaveLength(1);
 
     const stored = await prisma.backgroundTaskRun.findUniqueOrThrow({ where: { id: taskRun.id } });
     expect(stored.progressLabel).toContain("清理完成：");

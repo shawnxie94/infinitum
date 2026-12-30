@@ -637,6 +637,7 @@ async function runItemProcessingStage(
   const snapshot = aiUsage.snapshot();
   const next = finishTimelineStage({
     ...payload,
+    preparedItems: [],
     processableItemCount: preparedLookups.length,
     successCount,
     failureCount,

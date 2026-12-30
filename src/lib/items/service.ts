@@ -1,4 +1,4 @@
-import type { Item } from "@prisma/client";
+import { Prisma, type PrismaClient, type Item } from "@prisma/client";
 
 import {
   AGGREGATION_PARSE_STATUS,
@@ -971,27 +971,84 @@ export async function deleteExpiredItems(
   return totalDeleted;
 }
 
-/**
- * Mastra workflow 运行快照的保留期（天）。
- * 快照只服务于运行中任务的崩溃恢复，已终态运行的快照没有恢复价值；
- * 不清理会以每小时一轮 ingestion 的速度无限膨胀（生产曾达 6.4G）。
- * 表由 Mastra LibSQLStore 管理（不在 prisma schema），仅 raw SQL 访问。
- */
-export const WORKFLOW_SNAPSHOT_RETENTION_DAYS = 7;
+// LibSQL persists JSONB, older stores may contain JSON text. Strict validation
+// before extraction keeps malformed rows out of both maintenance paths.
+const validSnapshot = Prisma.sql`CASE WHEN json_valid(snapshot, 9) THEN snapshot END`;
+const terminalSnapshot = Prisma.sql`
+  json_extract(${validSnapshot}, '$.status') IN ('success', 'failed', 'canceled', 'tripwire', 'bailed')
+  AND EXISTS (
+    SELECT 1 FROM background_task_runs AS task
+    WHERE task.id = json_extract(${validSnapshot}, '$.context.input.taskRunId')
+      AND task.kind = workflow_name AND task.finishedAt IS NOT NULL
+      AND task.status IN ('succeeded', 'partial', 'failed', 'cancelled')
+      AND CASE WHEN json_valid(task.pipelineCheckpointJson) THEN
+        json_extract(task.pipelineCheckpointJson, '$.__mastra.step.taskRunId') = task.id
+        AND json_extract(task.pipelineCheckpointJson, '$.__mastra.step.workflowRunId') = run_id
+        AND json_extract(task.pipelineCheckpointJson, '$.__mastra.step.workflowId') = workflow_name
+      END
+  )`;
 
-/**
- * 删除超过保留期的 Mastra workflow 运行快照。
- * 快照表可能尚未创建（如未跑过 Mastra runtime 的环境），此时静默返回 0。
- */
-export async function pruneExpiredWorkflowSnapshots(now: Date = new Date()): Promise<number> {
-  const cutoff = new Date(now.getTime() - WORKFLOW_SNAPSHOT_RETENTION_DAYS * 24 * 60 * 60 * 1000);
-  try {
-    return await prisma.$executeRaw`DELETE FROM mastra_workflow_snapshot WHERE updatedAt < ${cutoff.toISOString()}`;
-  } catch (error) {
-    if (error instanceof Error && /no such table/i.test(error.message)) {
-      return 0;
-    }
-    throw error;
+export function snapshotRetention(now = new Date()) {
+  const days = Number(process.env.WORKFLOW_SNAPSHOT_RETENTION_DAYS ?? 7);
+  if (!Number.isInteger(days) || days < 1 || days > 365) {
+    throw new Error("WORKFLOW_SNAPSHOT_RETENTION_DAYS must be between 1 and 365");
+  }
+  return { days, cutoff: new Date(now.getTime() - days * 86400000).toISOString() };
+}
+
+export async function summarizeWorkflowSnapshots(db: PrismaClient, now: Date) {
+  const { cutoff } = snapshotRetention(now);
+  return db.$queryRaw`
+    SELECT workflow_name, typeof(snapshot) AS storage,
+      CASE WHEN NOT json_valid(snapshot, 9) THEN 'invalid'
+           WHEN json_extract(snapshot, '$.status') IN ('success','failed','canceled','tripwire','bailed',
+             'running','waiting','suspended','pending','paused','skipped') THEN json_extract(snapshot, '$.status')
+           ELSE 'unknown' END AS status,
+      CASE WHEN julianday(updatedAt) IS NULL THEN 'unknown'
+           WHEN julianday(updatedAt) < julianday(${cutoff}) THEN 'expired' ELSE 'recent' END AS age,
+      count(*) AS records, sum(length(CAST(snapshot AS BLOB))) AS bytes,
+      max(length(CAST(snapshot AS BLOB))) AS largest,
+      sum(CASE WHEN julianday(updatedAt) < julianday(${cutoff}) AND ${terminalSnapshot} THEN 1 ELSE 0 END) AS eligible
+    FROM mastra_workflow_snapshot GROUP BY 1,2,3,4 ORDER BY 1,2,3,4`;
+}
+
+export async function pruneTerminalWorkflowSnapshots(options: {
+  db?: PrismaClient;
+  now?: Date;
+  checkCancellation?: () => Promise<void>;
+} = {}) {
+  const db = options.db ?? prisma;
+  const { days, cutoff } = snapshotRetention(options.now);
+  const result = { deleted: 0, bytes: 0, days };
+  const tables = await db.$queryRaw<unknown[]>`SELECT 1 FROM sqlite_master WHERE type='table' AND name='mastra_workflow_snapshot'`;
+  if (!tables.length) return result;
+
+  const eligible = Prisma.sql`julianday(updatedAt) < julianday(${cutoff}) AND ${terminalSnapshot}`;
+  let cursor = BigInt(0);
+  for (;;) {
+    await options.checkCancellation?.();
+    const rows = await db.$queryRaw<{
+      cursor: bigint; workflow_name: string; run_id: string; stamp: string; removable: bigint;
+    }[]>`SELECT rowid AS cursor, workflow_name, run_id, CAST(updatedAt AS TEXT) AS stamp,
+               CASE WHEN ${eligible} THEN 1 ELSE 0 END AS removable
+        FROM mastra_workflow_snapshot WHERE rowid > ${cursor}
+        ORDER BY rowid LIMIT 16`;
+    if (!rows.length) return result;
+    cursor = rows[rows.length - 1].cursor;
+    const candidates = rows.filter(row => Number(row.removable) === 1);
+    if (!candidates.length) continue;
+    await options.checkCancellation?.();
+    // One atomic write per page. Recheck both lifecycles and the exact
+    // observed revision inside the write, counting only rows actually removed.
+    const keys = candidates.map(row => Prisma.sql`(${row.workflow_name}, ${row.run_id}, ${row.stamp})`);
+    const removed = await db.$queryRaw<{ bytes: bigint }[]>`
+      DELETE FROM mastra_workflow_snapshot
+      WHERE rowid IN (${Prisma.join(candidates.map(row => row.cursor))})
+        AND (workflow_name, run_id, updatedAt) IN (VALUES ${Prisma.join(keys)})
+        AND ${eligible}
+      RETURNING length(CAST(snapshot AS BLOB)) AS bytes`;
+    result.deleted += removed.length;
+    for (const row of removed) result.bytes += Number(row.bytes);
   }
 }
 
