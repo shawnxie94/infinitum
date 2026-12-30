@@ -561,6 +561,7 @@ export async function getDailyReportForService(
       renderedMarkdown: null,
       blocks: [],
       sources: [],
+      excludedRecentDuplicates: [],
       publishedAt: null,
       generatedAt: null,
     };
@@ -585,6 +586,7 @@ export async function getDailyReportForService(
       renderedMarkdown: null,
       blocks: [],
       sources: [],
+      excludedRecentDuplicates: [],
       publishedAt: null,
       generatedAt: null,
     };
@@ -605,6 +607,7 @@ export async function getDailyReportForService(
     exportMarkdownUrl,
     renderedMarkdown,
     blocks: sanitizeDailyReportBlocks(normalizedContent.blocks),
+    excludedRecentDuplicates: digestReport?.excludedRecentDuplicates ?? [],
     sources: report.sources.map((source) => ({
       sourceNumber: source.sourceNumber,
       sourceName: source.sourceName,

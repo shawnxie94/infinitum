@@ -98,6 +98,19 @@ describe("Service Access Token & Protected Bot Read-Only REST APIs", () => {
     invalidateFeedCache();
   });
 
+  it("requires daily:read and returns an empty exclusion list without a latest report", async () => {
+    const url = "http://localhost/api/bot/daily-report";
+    const request = (token: string) =>
+      botDailyReportGet(new Request(url, { headers: { Authorization: `Bearer ${token}` } }));
+    expect((await botDailyReportGet(new Request(url))).status).toBe(401);
+    const quality = await createServiceAccessToken({ caller: "quality", name: "quality", scopes: ["quality:read"] });
+    expect((await request(quality.plaintextToken)).status).toBe(403);
+    const daily = await createServiceAccessToken({ caller: "daily", name: "daily", scopes: ["daily:read"] });
+    const response = await request(daily.plaintextToken);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ exists: false, date: null, excludedRecentDuplicates: [] });
+  });
+
   it("requires independent pipeline access and rejects invalid ranges without caching", async () => {
     const request = (token: string, params = "start=2024-01-01&end=2024-01-01") =>
       pipelineGet(new Request("http://localhost/api/bot/pipeline/summary?" + params, {
@@ -771,6 +784,7 @@ describe("Service Access Token & Protected Bot Read-Only REST APIs", () => {
     expect(draftDailyRes.status).toBe(200);
     const draftDailyBody = await draftDailyRes.json();
     expect(draftDailyBody.exists).toBe(false);
+    expect(draftDailyBody.excludedRecentDuplicates).toEqual([]);
     expect(JSON.stringify(draftDailyBody)).not.toContain("SECRET_DRAFT");
 
     const draftQualityRes = await botQualityDailyGet(
@@ -798,6 +812,23 @@ describe("Service Access Token & Protected Bot Read-Only REST APIs", () => {
     });
 
     // 3. Published tracked day returns explicit numerator/denominator and omits internal usage/model details
+    const publishedDailyRes = await botDailyReportGet(
+      new Request("http://localhost/api/bot/daily-report?date=2026-06-30", { headers: authHeaders }),
+    );
+    expect(publishedDailyRes.status).toBe(200);
+    expect((await publishedDailyRes.json()).excludedRecentDuplicates).toEqual([
+      {
+        title: "跨日重复候选",
+        matchedRecentDate: "2026-06-29",
+        matchedRecentTitle: "06-29 旧报道",
+        excludedReason: "近 7 天日报已覆盖",
+        clusterId: null,
+        isFollowUp: false,
+        newItemCountOnDate: 0,
+        newSourceCountOnDate: 0,
+      },
+    ]);
+
     const trackedQualityRes = await botQualityDailyGet(
       new Request("http://localhost/api/bot/quality/daily?date=2026-06-30", { headers: authHeaders }),
     );

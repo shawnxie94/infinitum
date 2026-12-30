@@ -6,6 +6,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { GET as botBriefingGet } from "@/app/api/bot/briefing/route";
+import { GET as botDigestGet } from "@/app/api/bot/digest/route";
 import { GET as botDailyReportGet } from "@/app/api/bot/daily-report/route";
 import { GET as botEventTimelineGet } from "@/app/api/bot/events/timeline/route";
 import { GET as botNewsGet } from "@/app/api/bot/news/route";
@@ -281,6 +282,8 @@ describe("MCP Streamable HTTP Real SDK Interoperability", () => {
           webRes = await botBriefingGet(webReq);
         } else if (url.pathname === "/api/bot/daily-report") {
           webRes = await botDailyReportGet(webReq);
+        } else if (url.pathname === "/api/bot/digest") {
+          webRes = await botDigestGet(webReq);
         } else if (url.pathname === "/api/bot/quality/daily") {
           webRes = await botQualityDailyGet(webReq);
         } else if (url.pathname === "/api/bot/quality/candidates") {
@@ -338,6 +341,70 @@ describe("MCP Streamable HTTP Real SDK Interoperability", () => {
     });
     return { client, transport };
   }
+
+  const publicExclusions = [
+    {
+      title: "Z 已报道", excludedReason: "重复", matchedRecentDate: "2026-06-29",
+      matchedRecentTitle: "前日报道", clusterId: "cluster-z", isFollowUp: true,
+      newItemCountOnDate: 3, newSourceCountOnDate: 2,
+    },
+    {
+      title: "A 已报道", excludedReason: "无新增", matchedRecentDate: null,
+      matchedRecentTitle: null, clusterId: null, isFollowUp: false,
+      newItemCountOnDate: 0, newSourceCountOnDate: 0,
+    },
+  ];
+
+  it.each([
+    { state: "published", exists: true, expected: publicExclusions },
+    { state: "empty", exists: true, expected: [] },
+    { state: "draft", exists: false, expected: [] },
+    { state: "missing", exists: false, expected: [] },
+  ])("matches anonymous digest exclusions across MCP and REST for $state reports", async ({ state, exists, expected }) => {
+    const date = state === "missing" ? "2026-06-28" : "2026-06-30";
+    if (state !== "missing") {
+      await prisma.dailyReport.update({
+        where: { date_timezone: { date, timezone: "Asia/Shanghai" } },
+        data: {
+          status: state === "draft" ? "draft" : "published",
+          publishedAt: state === "draft" ? null : undefined,
+          candidateSnapshot: JSON.stringify({
+            excludedRecentDuplicates: state === "empty" ? [] : [
+              { ...publicExclusions[0], id: 5, itemId: "private", candidateScore: 96 },
+              null, "invalid", { title: "缺少原因" }, { title: 1, excludedReason: "非法标题" },
+              { title: "A 已报道", excludedReason: "无新增", usage: { totalTokens: 42 } },
+            ],
+          }),
+        },
+      });
+      invalidateDailyReportCache();
+    }
+    const { plaintextToken } = await createServiceAccessToken({ caller: "daily", name: "daily", scopes: ["daily:read"] });
+    const { client, transport } = createSdkClient(plaintextToken);
+    await client.connect(transport);
+    try {
+      for (const includeMarkdown of [true, false]) {
+        const query = `date=${date}&includeMarkdown=${includeMarkdown}`;
+        const digest = await fetch(`${baseUrl}/api/bot/digest?${query}`);
+        expect(digest.status).toBe(200);
+        const { dailyReport } = await digest.json();
+        expect(dailyReport.excludedRecentDuplicates).toEqual(expected);
+        const rest = await fetch(`${baseUrl}/api/bot/daily-report?${query}`, {
+          headers: { Authorization: `Bearer ${plaintextToken}` },
+        });
+        expect(rest.status).toBe(200);
+        const body = await rest.json();
+        expect(body.exists).toBe(exists);
+        expect(body.renderedMarkdown).toEqual(exists && includeMarkdown ? expect.any(String) : null);
+        expect(body.excludedRecentDuplicates).toEqual(dailyReport.excludedRecentDuplicates);
+        const result = await client.callTool({ name: "get_daily_report", arguments: { date, includeMarkdown } });
+        expect(result.isError).not.toBe(true);
+        expect(result.structuredContent).toEqual(body);
+      }
+    } finally {
+      await client.close();
+    }
+  });
 
   it("exposes just the read-only pipeline summary for its dedicated scope", async () => {
     const { plaintextToken } = await createServiceAccessToken({
@@ -553,6 +620,10 @@ describe("MCP Streamable HTTP Real SDK Interoperability", () => {
       expect(sourcesTools.tools.map((t) => t.name)).toEqual(["get_source_stats"]);
 
       // Direct invocation of unauthorized tool is rejected (not registered for caller's scope)
+      const deniedDaily = await qualityClientPair.client.callTool({ name: "get_daily_report", arguments: {} });
+      expect(deniedDaily.isError).toBe(true);
+      expect(JSON.stringify(deniedDaily)).toContain("not found");
+
       const unauthToolA = await qualityClientPair.client.callTool({ name: "get_source_stats", arguments: {} });
       expect(unauthToolA.isError).toBe(true);
       expect(JSON.stringify(unauthToolA)).toContain("not found");
