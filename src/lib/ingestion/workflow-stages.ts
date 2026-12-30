@@ -143,6 +143,12 @@ function accumulateItemTimelineMetrics(counters: IngestionTimelineCounters, resu
   counters.aggregationParsing.events += metrics.aggregationEventCount ?? 0;
   if (metrics.analysisCompleted) counters.itemAnalysis.completed += 1;
   if (metrics.analysisFailed) counters.itemAnalysis.failed += 1;
+  const filter = counters.ruleFilter;
+  if (filter.screeningEnabled) {
+    if (metrics.screeningOutcome === "passed") filter.screeningPassed = (filter.screeningPassed ?? 0) + 1;
+    if (metrics.screeningOutcome === "rejected") filter.screeningRejected = (filter.screeningRejected ?? 0) + 1;
+    if (metrics.screeningOutcome === "failedOpen") filter.screeningFailedOpen = (filter.screeningFailedOpen ?? 0) + 1;
+  }
   if (metrics.analysisFiltered) counters.itemAnalysis.filtered += 1;
   if (metrics.updatedExisting) counters.itemAnalysis.updatedExisting += 1;
   if (metrics.fullTextFetchAttempted) counters.sourceFetch.fullTextFetchAttempted += 1;
@@ -401,6 +407,7 @@ async function runSourceSyncStage(
 
   const sourceCandidates: Array<{ urlHash: string; createdAt: Date }> = [];
   const prefilterCounters = createIngestionTimelineCounters();
+  prefilterCounters.ruleFilter.screeningEnabled = typeof options.aiProvider.filterItem === "function";
   const prefilterProvider = options.aiUsage.wrapProvider(options.aiProvider, { understandItemEstimated: false });
   const prefilterCoordinator = createClusterAssignmentCoordinator();
   for (const source of sources) {

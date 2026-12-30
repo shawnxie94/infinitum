@@ -440,6 +440,7 @@ export async function processFeedItem({
   let summaryCompleted = false;
   let summaryFailed = false;
   let analysisCompleted = false;
+  let analysisFiltered = false;
   let analysisFailed = false;
   let aggregationParsed = false;
   let aggregationParseFailed = false;
@@ -659,6 +660,8 @@ export async function processFeedItem({
   addElapsed(timings, "ruleFilterMs", ruleFilterStartedAt);
 
   const screening = await interest?.finish(fullText, ruleFilter.filtered);
+  const screeningMetrics = !ruleFilter.filtered && screening?.outcome
+    ? { screeningOutcome: screening.outcome } : {};
   const interestFilterJson = screening?.json;
   signal?.throwIfAborted();
   const rejection = screening?.rejection;
@@ -740,6 +743,7 @@ export async function processFeedItem({
             .join("\n"),
         });
         if (staleness.stale) {
+          analysisFiltered = true;
           moderationStatus = "filtered";
           moderationReason = STALE_CONTENT_MODERATION_REASON;
           moderationDetail = staleness.detail;
@@ -884,7 +888,7 @@ export async function processFeedItem({
           });
           return {
             id: retained.id, status: retained.status, isNew, fullTextFetched, errorMessage: retained.errorMessage,
-            metrics: { summaryFailed: true, analysisFailed: true, timings: finalizeTimings() },
+            metrics: { ...screeningMetrics, summaryFailed: true, analysisFailed: true, timings: finalizeTimings() },
           };
         }
       } else {
@@ -1120,7 +1124,8 @@ export async function processFeedItem({
       aggregationEventCount,
       analysisCompleted,
       analysisFailed,
-      analysisFiltered: Boolean(screening?.rejection) || (analysisCompleted && moderationStatus === "filtered"),
+      ...screeningMetrics,
+      analysisFiltered,
       updatedExisting: !isNew && moderationStatus !== "filtered",
       fullTextFetchAttempted,
       fullTextFetchReason: fullTextFetchAttempted ? fullTextFetchReason : undefined,

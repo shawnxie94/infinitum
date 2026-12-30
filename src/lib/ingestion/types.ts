@@ -67,6 +67,7 @@ export type ProcessedItemRecord = {
   fullTextFetched?: boolean;
   metrics?: {
     blacklistFiltered?: boolean;
+    screeningOutcome?: "passed" | "rejected" | "failedOpen";
     reusedExisting?: boolean;
     summaryCompleted?: boolean;
     summaryFailed?: boolean;

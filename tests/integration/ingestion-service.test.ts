@@ -3,6 +3,8 @@ import type { BackgroundTaskRun } from "@prisma/client";
 import type { DomainTaskContext } from "@infinitum/ai/orchestration/task-definition";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { startInterestFilter } from "@/lib/ingestion/interest-filter";
+import { parseTaskTimelineJson } from "@/lib/tasks/json-contracts";
 import { getTodayDailyReportDate } from "@/lib/daily-report/date";
 import { listDailyReportCandidates } from "@/lib/daily-report/repository";
 import { listRecoveryCandidates } from "@/lib/items/processing-recovery";
@@ -541,6 +543,50 @@ describe("ingestion workflow stages", () => {
     }
   });
 
+  it.each([
+    [{ decision: "pass", reasonCode: "in_scope" }, "passed"],
+    [{ decision: "uncertain", reasonCode: "insufficient_signal" }, "passed"],
+    [{ failure: "timeout" }, "failedOpen"],
+    [{ failure: "unknown" }, undefined],
+    [null, undefined],
+  ] as const)("restores only a recognizable final checkpoint round %j", async (last, outcome) => {
+    const run = vi.fn().mockResolvedValue({ verdict: { decision: "uncertain", reasonCode: "insufficient_signal" } });
+    const input = { run, item: {}, title: "简报", source: "测试", rssContent: null, rssExcerpt: "摘要",
+      fullText: null, threshold: 80, policyHash: "test" };
+    const first = await startInterestFilter(input);
+    const { json } = await first.finish(null, false);
+    const saved = JSON.parse(json);
+    saved.rounds.push(last);
+    const resumed = await startInterestFilter({ ...input, checkpoint: JSON.stringify(saved) });
+    expect((await resumed.finish(null, false)).outcome).toBe(outcome);
+    expect(run).toHaveBeenCalledOnce();
+  });
+
+  it.each([true, false])("separates full-text rules from stale analysis with screening=%s", async (enabled) => {
+    const filterItem = vi.fn().mockResolvedValue({ verdict: { decision: "uncertain", reasonCode: "insufficient_signal" } });
+    const analysisFixture = vi.fn().mockResolvedValue({
+      qualityScore: 75, qualityRationale: "报道", eventSignature: buildEventSignature({ eventDate: "2020-01-02" }),
+    });
+    await runIngestionWorkflowStagesForTest({
+      parser: { parseURL: async () => ({ items: ["blocked", "old"].map((title) => ({
+        title, link: "https://offline.invalid/" + title, contentSnippet: "简讯",
+      })) }) },
+      articleFetcher: async (url) => url.endsWith("blocked") ? "全文命中限制词".repeat(10) : "项目于2020年1月2日发布了第一版。",
+      sourceConfigs: [{ name: "离线源", rssUrl: "https://offline.invalid/feed", siteUrl: "https://offline.invalid",
+        enabled: true, aiParsingEnabled: true }],
+      aiProvider: { ...buildAiProviderMock({ analysisFixture }), filterItem: enabled ? filterItem : undefined },
+      blacklist: ["限制词"], fullTextFetchThreshold: 80,
+    });
+    const task = await prisma.backgroundTaskRun.findFirstOrThrow({ where: { kind: "ingestion" } });
+    const timeline = parseTaskTimelineJson(task.taskTimelineJson);
+    expect(timeline[1].metrics).toContainEqual({ label: "命中规则过滤", value: 1 });
+    expect(timeline[1].metrics.filter(({ label }) => /初筛|故障放行/.test(label))).toEqual(enabled ? [
+      { label: "初筛通过", value: 1 }, { label: "初筛拦截", value: 0 },
+    ] : []);
+    expect(timeline[2].metrics).toContainEqual({ label: "过滤", value: 1 });
+    expect(analysisFixture).toHaveBeenCalledOnce();
+  });
+
   it("isolates progressive interest checks across concurrent items and reuses fetched evidence", async () => {
     const pass = '{"decision":"pass","reasonCode":"in_scope"}';
     const reject = '{"decision":"filter","reasonCode":"out_of_scope"}';
@@ -631,6 +677,12 @@ describe("ingestion workflow stages", () => {
     const feed = await listFeedItems(resolveFeedFilters({ range: "7d", sort: "score_desc" }), { page: 1, size: 20 });
     expect(feed.items).toHaveLength(13);
     const task = await prisma.backgroundTaskRun.findFirstOrThrow({ where: { kind: "ingestion" } });
+    const timeline = parseTaskTimelineJson(task.taskTimelineJson);
+    expect(timeline[1].metrics).toEqual(expect.arrayContaining([
+      { label: "命中规则过滤", value: 1 }, { label: "初筛通过", value: 11 },
+      { label: "初筛拦截", value: 2 }, { label: "故障放行", value: 2 },
+    ]));
+    expect(timeline[2].metrics).toContainEqual({ label: "过滤", value: 0 });
     expect(JSON.parse(task.aiCallBreakdownJson!)).toContainEqual(expect.objectContaining({ key: "item_filter", actual: 18 }));
     await runIngestionWorkflowStagesForTest(options);
     expect(requests).toHaveLength(18);
@@ -641,6 +693,8 @@ describe("ingestion workflow stages", () => {
     await prisma.item.update({ where: { id: row("超时").id }, data: { analysisStatus: "failed" } });
     await runIngestionWorkflowStagesForTest(options);
     expect(requests).toHaveLength(18);
+    const resumed = await prisma.backgroundTaskRun.findFirstOrThrow({ orderBy: { createdAt: "desc" } });
+    expect(parseTaskTimelineJson(resumed.taskTimelineJson)[1].metrics).toContainEqual({ label: "故障放行", value: 1 });
     expect(articleFetcher).toHaveBeenCalledTimes(14);
     expect(await prisma.item.findUnique({ where: { id: row("体育赛果").id } })).toMatchObject({
       status: "processed", restoredByAdminAt: expect.any(Date),

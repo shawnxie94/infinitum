@@ -199,7 +199,11 @@ function findTaskTimelineMetric(
 ) {
   const node = getTaskTimelineNode(task, key);
   const labelList = Array.isArray(labels) ? labels : [labels];
-  return node?.metrics.find((metric) => labelList.includes(metric.label))?.value ?? null;
+  for (const label of labelList) {
+    const metric = node?.metrics.find((entry) => entry.label === label);
+    if (metric) return metric.value;
+  }
+  return null;
 }
 
 function getTaskTimelineMetric(
@@ -249,7 +253,8 @@ function buildIngestionSummaryDetail(task: TaskRunSnapshot) {
   const fetched = getTaskTimelineMetric(task, "source_fetch", "抓取内容") || task.progressTotal;
   const reusedExisting = getTaskTimelineMetric(task, "rule_filter", "复用已有处理");
   const ruleFiltered = getTaskTimelineMetric(task, "rule_filter", ["命中规则过滤", "命中黑名单"]);
-  const aiFiltered = getTaskTimelineMetric(task, "item_understanding", "过滤");
+  const aiFiltered = getTaskTimelineMetric(task, "item_understanding", "过滤")
+    + getTaskTimelineMetric(task, "rule_filter", "初筛拦截");
   const updatedExisting = findTaskTimelineMetric(task, "item_understanding", "更新/重处理");
   const accountedTotal =
     task.itemsAdded +
@@ -395,8 +400,18 @@ function formatTaskTimelineDetail(task: TaskRunSnapshot, node: NonNullable<TaskR
       parts.push(`${getValue("抓取内容")} 篇内容`, `正文补抓 ${getValue("正文补抓")} 篇`);
       return parts.join(" · ");
     }
-    case "rule_filter":
-      return `规则过滤 ${getValue(["命中规则过滤", "命中黑名单"])} · 复用 ${getValue("复用已有处理")}`;
+    case "rule_filter": {
+      const rules = `规则过滤 ${getValue(["命中规则过滤", "命中黑名单"])}`;
+      const reuse = `复用 ${getValue("复用已有处理")}`;
+      if (node.label !== "内容过滤") return `${rules} · ${reuse}`;
+      const parts = [reuse, rules];
+      if (metricMap.has("初筛通过") || metricMap.has("初筛拦截")) {
+        parts.push(`初筛通过 ${getValue("初筛通过")}`, `初筛拦截 ${getValue("初筛拦截")}`);
+        const failedOpen = getValue("故障放行");
+        if (failedOpen > 0) parts.push(`故障放行 ${failedOpen}`);
+      }
+      return parts.join(" · ");
+    }
     case "item_understanding":
       return `摘要 ${getValue("摘要完成")}/${getValue("摘要失败")} · 分析 ${getValue("分析完成")}/${getValue("分析失败")} · 拆分 ${getValue("拆分成功")}/${getValue("拆分失败")} · 子事件 ${getValue("子事件")} · 过滤 ${getValue("过滤")} · 更新/重处理 ${getValue("更新/重处理")}`;
     case "cluster_assignment":

@@ -86,6 +86,29 @@ describe("pipeline summary", () => {
     expect((await summary({ start: "2024-02-01", end: "2024-02-01" })).buckets).toEqual([]);
   });
 
+  it("counts legacy and split filter metrics once and preserves zero versus missing", async () => {
+    const task = { kind: "ingestion", triggerType: "manual", label: secret, status: "succeeded" } as const;
+    const node = (key: string, label: string, metrics: Record<string, number>) => ({
+      key, label, status: "succeeded", metrics: Object.entries(metrics).map(([label, value]) => ({ label, value })),
+    });
+    await prisma.backgroundTaskRun.createMany({ data: [
+      { ...task, startedAt: start, taskTimelineJson: JSON.stringify([
+        node("rule_filter", "规则过滤", { 命中黑名单: 4 }),
+        node("item_understanding", "条目理解", { 过滤: 3 }),
+      ]) },
+      { ...task, startedAt: next, taskTimelineJson: JSON.stringify([
+        node("rule_filter", "内容过滤", { 命中黑名单: 99, 命中规则过滤: 0, 初筛通过: 10, 初筛拦截: 2, 故障放行: 1 }),
+        node("item_understanding", "条目理解", { 过滤: 1 }),
+      ]) },
+      { ...task, startedAt: new Date(+end - 1), taskTimelineJson: JSON.stringify([
+        node("rule_filter", "内容过滤", { 初筛拦截: 0 }),
+      ]) },
+    ] });
+    const result = await summary({ ...input, groupBy: "day" });
+    expect(result.pipeline.filter.timeline).toEqual({ filtered: 6, ruleFiltered: 4, analysisFailed: null });
+    expect(result.buckets[2].pipeline.filter.timeline).toEqual({ filtered: 0, ruleFiltered: null, analysisFailed: null });
+  });
+
   it("separates event clocks, deduplicates across midnight and redacts every key and value", async () => {
     const source = await prisma.source.create({ data: {
       name: secret, rssUrl: secret, siteUrl: secret, healthStatus: "failed", healthMessage: secret,

@@ -48,6 +48,10 @@ export type IngestionTimelineCounters = {
     fullTextFetchDurationMs: number;
   };
   ruleFilter: {
+    screeningEnabled: boolean;
+    screeningPassed: number;
+    screeningRejected: number;
+    screeningFailedOpen: number;
     ruleFiltered: number;
     reusedExisting: number;
     durationMs: number;
@@ -152,6 +156,10 @@ export function createIngestionTimelineCounters(): IngestionTimelineCounters {
       fullTextFetchDurationMs: 0,
     },
     ruleFilter: {
+      screeningEnabled: false,
+      screeningPassed: 0,
+      screeningRejected: 0,
+      screeningFailedOpen: 0,
       ruleFiltered: 0,
       reusedExisting: 0,
       durationMs: 0,
@@ -304,6 +312,12 @@ export function buildIngestionTaskTimeline(input: {
   modelNames: IngestionTimelineModelNames;
 }): TaskTimelineNodeSnapshot[] {
   const { counters, stages, modelNames } = input;
+  const { screeningEnabled, screeningPassed = 0, screeningRejected = 0, screeningFailedOpen = 0 } = counters.ruleFilter;
+  const screeningMetrics = screeningEnabled ? [
+    { label: "初筛通过", value: screeningPassed },
+    { label: "初筛拦截", value: screeningRejected },
+    ...(screeningFailedOpen > 0 ? [{ label: "故障放行", value: screeningFailedOpen }] : []),
+  ] : [];
   const summaryAttempted = counters.clusterFinalize.summaryAttempted ?? 0;
   const summaryDeferred = counters.clusterFinalize.summaryDeferred ?? 0;
   const summaryDiagnostics = counters.clusterFinalize.summaryDiagnostics ?? [];
@@ -345,15 +359,17 @@ export function buildIngestionTaskTimeline(input: {
     },
     {
       key: "rule_filter",
-      label: "规则过滤",
+      label: "内容过滤",
       status: resolveNodeStatusFromCounts({
         stageTiming: stages.itemProcessing,
-        successCount: counters.ruleFilter.ruleFiltered + counters.ruleFilter.reusedExisting,
+        successCount: counters.ruleFilter.ruleFiltered + counters.ruleFilter.reusedExisting
+          + screeningPassed + screeningRejected + screeningFailedOpen,
       }),
       ...toNodeTiming(stages.itemProcessing),
       metrics: [
         { label: "命中规则过滤", value: counters.ruleFilter.ruleFiltered },
         { label: "复用已有处理", value: counters.ruleFilter.reusedExisting },
+        ...screeningMetrics,
         { label: "累计耗时ms", value: counters.ruleFilter.durationMs },
         { label: "条目累计耗时ms", value: counters.ruleFilter.itemTotalDurationMs },
         { label: "DB写入累计耗时ms", value: counters.ruleFilter.dbWriteDurationMs },

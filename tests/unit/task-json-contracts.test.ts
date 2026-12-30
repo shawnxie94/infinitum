@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  buildIngestionTaskTimeline,
+  createIngestionTimelineCounters,
+  createIngestionTimelineModelNames,
+} from "@/lib/ingestion/task-timeline";
+import {
   normalizeTaskStageTimingSnapshot,
   normalizeTaskTimelineNodeSnapshot,
   parseTaskStageTimingsJson,
@@ -164,6 +169,36 @@ describe("parseTaskTimelineJson", () => {
       metrics: [],
     });
     expect(node?.audit).toBeUndefined();
+  });
+
+  it.each([
+    [false, 0, 0, 0, "skipped"],
+    [true, 0, 0, 0, "skipped"],
+    [true, 1, 0, 0, "succeeded"],
+    [true, 0, 1, 0, "succeeded"],
+    [true, 0, 0, 1, "succeeded"],
+  ] as const)("roundtrips screening enabled=%s passed=%i rejected=%i failedOpen=%i", (enabled, passed, rejected, failed, status) => {
+    const counters = createIngestionTimelineCounters();
+    Object.assign(counters.ruleFilter, {
+      screeningEnabled: enabled, screeningPassed: passed, screeningRejected: rejected, screeningFailedOpen: failed,
+    });
+    const timeline = buildIngestionTaskTimeline({
+      counters, modelNames: createIngestionTimelineModelNames(),
+      stages: { sourceSync: null, clusterMerge: null, clusterFinalize: null,
+        itemProcessing: { key: "item_processing", label: "处理", startedAt: null, finishedAt: new Date(), durationMs: 1 } },
+    });
+    const node = parseTaskTimelineJson(serializeTaskTimeline(timeline))[1];
+    expect(node).toMatchObject({ key: "rule_filter", label: "内容过滤", status });
+    expect(node.metrics.filter(({ label }) => /初筛|故障放行/.test(label))).toEqual(enabled ? [
+      { label: "初筛通过", value: passed }, { label: "初筛拦截", value: rejected },
+      ...(failed ? [{ label: "故障放行", value: failed }] : []),
+    ] : []);
+  });
+
+  it("keeps historical filter labels and metrics intact", () => {
+    const legacy = buildNode({ key: "rule_filter", label: "规则过滤", metrics: [{ label: "命中黑名单", value: 3 }] });
+    const timeline = parseTaskTimelineJson(JSON.stringify([legacy]));
+    expect(parseTaskTimelineJson(serializeTaskTimeline(timeline))[0]).toMatchObject(legacy);
   });
 
   it("roundtrips a valid timeline through serialize without loss", () => {

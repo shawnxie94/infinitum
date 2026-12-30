@@ -235,6 +235,25 @@ afterEach(() => {
 });
 
 describe("TaskMonitorPanel", () => {
+  it.each([
+    [null, null, null, "", "7/10 已精确分类", 2],
+    [0, 0, 0, " · 初筛通过 0 · 初筛拦截 0", "7/10 已精确分类", 2],
+    [4, 3, 1, " · 初筛通过 4 · 初筛拦截 3 · 故障放行 1", "10", 5],
+  ] as const)("shows content filtering with %s passed and %s rejected", async (passed, rejected, failed, suffix, total, ai) => {
+    const { runningTasks } = buildMonitorSnapshot();
+    runningTasks[0].stageTimings = [];
+    const node = runningTasks[0].taskTimeline!.find((entry) => entry.key === "rule_filter")!;
+    node.label = "内容过滤";
+    if (passed !== null && rejected !== null && failed !== null) {
+      node.metrics.push({ label: "初筛通过", value: passed }, { label: "初筛拦截", value: rejected },
+        { label: "故障放行", value: failed });
+    }
+    renderWithProviders(<TaskMonitorPanel runningTasks={runningTasks} recentTasks={[]} initialFocusTaskId="task-1" />);
+    const dialog = within(await screen.findByRole("dialog", { name: "任务详情" }));
+    expect(dialog.getByText(`复用 1 · 规则过滤 2${suffix}`)).toBeInTheDocument();
+    expect(dialog.getByText(`${total} = 1 (最终新增) + ${ai} (AI 过滤) + 1 (更新/重处理) + 1 (重复过滤) + 2 (规则过滤)`)).toBeInTheDocument();
+  });
+
   it("opens the task detail modal from the initial focus task id", async () => {
     renderWithProviders(
       <TaskMonitorPanel

@@ -124,8 +124,14 @@ function period() {
     if (kind !== "ingestion") return;
     for (const node of parseTaskTimelineJson(row.taskTimelineJson)) {
       const metric = (label: string) => node.metrics.find((m) => m.label === label)?.value;
-      const labels = node.key === "rule_filter" ? ["命中规则过滤"] :
-        node.key === "item_understanding" ? ["过滤", "分析失败", "拆分成功", "拆分失败", "子事件"] :
+      if (node.key === "rule_filter") {
+        const rules = metric("命中规则过滤") ?? metric("命中黑名单");
+        const rejected = metric("初筛拦截");
+        if (rules !== undefined) record("命中规则过滤", rules);
+        if (rejected !== undefined) record("过滤", rejected);
+        continue;
+      }
+      const labels = node.key === "item_understanding" ? ["过滤", "分析失败", "拆分成功", "拆分失败", "子事件"] :
         node.key === "cluster_assignment" ? ["指纹命中", "AI归组", "跳过", "新建"] : [];
       for (const label of labels) {
         const value = metric(label);
