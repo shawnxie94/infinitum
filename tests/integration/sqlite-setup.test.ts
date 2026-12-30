@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 // @ts-expect-error node:sqlite ships with Node 22, but @types/node@20 lacks declarations.

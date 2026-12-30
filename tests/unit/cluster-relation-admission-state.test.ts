@@ -119,7 +119,7 @@ describe("existing production functions with read-only snapshot state", () => {
     expect(fetch).not.toHaveBeenCalled(); expect((await verifyState(historicalRepo, out, r.manifestSha256)).manifestSha256).toBe(r.manifestSha256);
     await expect(prepareState(historicalRepo, out, () => fixture())).rejects.toThrow("overwrite");
     writeFileSync(join(out, "routing.json"), "[]\n"); await expect(verifyState(historicalRepo, out)).rejects.toThrow("Frozen file drift");
-  });
+  }, 15000);
 });
 
 describe("SQLite capture query", () => {

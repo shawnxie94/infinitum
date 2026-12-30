@@ -131,14 +131,15 @@ describe("AI 请求审计（集成）", () => {
     await expect(audit.beforeDispatch(createContext())).rejects.toBeInstanceOf(RequestBudgetExceededError);
     expect(await getDailyBudgetSnapshot()).toMatchObject({ admitted: 0, limit: 0 });
 
-    // F4：非空非法环境值（负数）→ 拒绝派发；展示侧快照仍显示不限（宽松口径）。
-    await setDailyLimit("-3");
+    // F4：非法负值应拒绝派发。选用不会匹配快照日期的负数。
+    const invalidLimit = "-99999";
+    await setDailyLimit(invalidLimit);
     await expect(audit.beforeDispatch(createContext())).rejects.toBeInstanceOf(RequestBudgetExceededError);
     expect(await prisma.aiRequestReceipt.count({ where: { status: "in_flight" } })).toBe(0);
     // invalid 显式区分，绝不伪装为 unlimited；快照不回显原始非法值。
     const invalidSnapshot = await getDailyBudgetSnapshot();
     expect(invalidSnapshot).toMatchObject({ limit: null, state: "invalid" });
-    expect(JSON.stringify(invalidSnapshot)).not.toContain("-3");
+    expect(JSON.stringify(invalidSnapshot)).not.toContain(invalidLimit);
   });
 
   it("存量 DB 预算配置被忽略：env 未设置即不限，即使 DB 存了 0", async () => {
