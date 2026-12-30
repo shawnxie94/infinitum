@@ -922,15 +922,15 @@ function normalizeAdminEntitySort(value: string | null | undefined): AdminEntity
 
 function getAdminEntityOrderBy(sort: AdminEntitySort): Prisma.EntityOrderByWithRelationInput[] {
   if (sort === "updated_desc") {
-    return [{ updatedAt: "desc" }, { name: "asc" }];
+    return [{ updatedAt: "desc" }, { name: "asc" }, { id: "asc" }];
   }
   if (sort === "name_asc") {
-    return [{ name: "asc" }];
+    return [{ name: "asc" }, { id: "asc" }];
   }
   if (sort === "alias_desc") {
-    return [{ aliases: { _count: "desc" } }, { name: "asc" }];
+    return [{ aliases: { _count: "desc" } }, { name: "asc" }, { id: "asc" }];
   }
-  return [{ items: { _count: "desc" } }, { name: "asc" }];
+  return [{ items: { _count: "desc" } }, { name: "asc" }, { id: "asc" }];
 }
 
 function getBestEntitySimilarity(left: EntityCandidate, right: EntityCandidate) {
@@ -1656,11 +1656,13 @@ export async function listAdminEntitySuggestions(input?: {
         { affectedItemCount: "desc" },
         { confidence: "desc" },
         { sourceEntityNormalized: "asc" },
+        { id: "asc" },
       ]
     : [
         { confidence: "desc" },
         { affectedItemCount: "desc" },
         { sourceEntityNormalized: "asc" },
+        { id: "asc" },
       ];
   const skip = (page - 1) * pageSize;
   const [totalCount, candidates] = await Promise.all([

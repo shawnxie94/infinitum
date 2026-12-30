@@ -1,5 +1,7 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { PrismaClient } from "@prisma/client";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import * as database from "@/lib/db";
 import { prisma } from "@/lib/db";
 import { normalizeDailyReportSourceDateCitations } from "@/lib/daily-report/renderer";
 import {
@@ -83,9 +85,23 @@ describe("daily report history", () => {
 
   it("lists and loads revision detail", async () => {
     const { old } = await createHistoryFixture();
-    const revisions = await listDailyReportRevisions(DATE);
-    expect(revisions).toHaveLength(1);
-    expect(revisions[0]).toMatchObject({ id: old.id, revisionNo: 1, isCurrent: true, canRestore: false });
+    const reader = new PrismaClient({
+      datasourceUrl: process.env.DATABASE_URL,
+      log: [{ emit: "event", level: "query" }],
+    });
+    const sql: string[] = [];
+    reader.$on("query", ({ query }) => sql.push(query));
+    const connection = vi.spyOn(database, "prisma", "get").mockReturnValue(reader);
+    try {
+      const revisions = await listDailyReportRevisions(DATE);
+      expect(revisions).toHaveLength(1);
+      expect(revisions[0]).toMatchObject({ id: old.id, revisionNo: 1, isCurrent: true, canRestore: false });
+      expect(sql.join()).toContain("revisionNo");
+      expect(sql.join()).not.toMatch(/candidateSnapshot|summaryJson|renderedMarkdown/);
+    } finally {
+      connection.mockRestore();
+      await reader.$disconnect();
+    }
     await expect(getDailyReportRevision(DATE, old.id)).resolves.toMatchObject({ title: "旧版本日报", sources: [{ sourceNumber: 1 }] });
   });
 

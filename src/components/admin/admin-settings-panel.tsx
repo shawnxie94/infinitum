@@ -576,24 +576,52 @@ export function AdminSettingsPanel({
   };
 
   const exportOpml = async () => {
-    // Fetch all sources for OPML export (up to 1000).
-    let allSources: AdminSource[] = [];
-    try {
-      const res = await fetch("/api/admin/settings/sources?page=1&pageSize=1000");
-      const data = await res.json() as { sources: AdminSource[] };
-      allSources = data.sources ?? [];
-    } catch { /* use empty list if fetch fails */ }
-
-    const groupsById = new Map(orderedGroups.map((group) => [group.id, group.name]));
+    const groupIds = new Set(orderedGroups.map((group) => group.id));
     const groupedSources = new Map<string, AdminSource[]>();
     const ungroupedSources: AdminSource[] = [];
-
-    for (const source of allSources) {
-      if (source.groupId) {
-        groupedSources.set(source.groupId, [...(groupedSources.get(source.groupId) ?? []), source]);
-      } else {
-        ungroupedSources.push(source);
+    const seen = new Set<string>();
+    const pageSize = 100;
+    let total: number | undefined;
+    let totalPages = 1;
+    try {
+      for (let page = 1; page <= totalPages; page++) {
+        const res = await fetch(`/api/admin/settings/sources?page=${page}&pageSize=${pageSize}`);
+        if (!res.ok) throw new Error();
+        const data = await res.json();
+        if (
+          data.page !== page || data.pageSize !== pageSize ||
+          !Number.isSafeInteger(data.total) || data.total < 0 ||
+          (total !== undefined && data.total !== total) ||
+          data.totalPages !== Math.max(1, Math.ceil(data.total / pageSize)) ||
+          !Array.isArray(data.sources) || data.sources.length !== Math.min(pageSize, data.total - seen.size)
+        ) throw new Error();
+        total = data.total;
+        totalPages = data.totalPages;
+        for (const source of data.sources as AdminSource[]) {
+          if (
+            typeof source.id !== "string" || !source.id || seen.has(source.id) ||
+            typeof source.name !== "string" || !source.name ||
+            typeof source.rssUrl !== "string" || !source.rssUrl || typeof source.siteUrl !== "string" ||
+            typeof source.enabled !== "boolean" || typeof source.aiParsingEnabled !== "boolean" ||
+            typeof source.aggregationEnabled !== "boolean" || typeof source.aggregationDetectionEnabled !== "boolean" ||
+            (source.weight !== undefined && !Number.isFinite(source.weight)) ||
+            (source.isPrimary !== undefined && typeof source.isPrimary !== "boolean") ||
+            (source.groupId !== null && !groupIds.has(source.groupId))
+          ) throw new Error();
+          seen.add(source.id);
+          if (source.groupId === null) {
+            ungroupedSources.push(source);
+          } else {
+            const group = groupedSources.get(source.groupId) ?? [];
+            group.push(source);
+            groupedSources.set(source.groupId, group);
+          }
+        }
       }
+      if (seen.size !== total) throw new Error();
+    } catch {
+      showToast("OPML 导出失败，请刷新后重试", "error");
+      return;
     }
 
     const sourceOutline = (source: AdminSource, indent = "    ") =>
@@ -607,7 +635,7 @@ export function AdminSettingsPanel({
         }
 
         return [
-          `    <outline text="${escapeXml(groupsById.get(group.id) ?? group.name)}" title="${escapeXml(groupsById.get(group.id) ?? group.name)}">`,
+          `    <outline text="${escapeXml(group.name)}" title="${escapeXml(group.name)}">`,
           ...sources.map((source) => sourceOutline(source, "      ")),
           "    </outline>",
         ];

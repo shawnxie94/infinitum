@@ -56,6 +56,8 @@ afterEach(() => {
 });
 
 const pipelineIndexes = [
+  "background_task_runs_monitor_idx", "entities_updatedAt_name_id_idx",
+  "entity_suggestion_candidates_rank_idx", "ai_request_receipts_createdAt_id_idx",
   "background_task_runs_startedAt_idx", "items_moderationStatus_updatedAt_idx",
   "items_aggregationParseStatus_updatedAt_idx", "cluster_decisions_kind_createdAt_idx",
 ];
@@ -82,6 +84,14 @@ describe("sqlite setup", () => {
       ]) {
         expect(runSqlite(db, `EXPLAIN QUERY PLAN ${query}`)).toContain(`SEARCH items USING COVERING INDEX items_${index}_idx`);
       }
+    }
+    for (const query of [
+      "SELECT id FROM background_task_runs ORDER BY COALESCE(startedAt, createdAt) DESC, id DESC",
+      "SELECT id FROM entities ORDER BY updatedAt DESC, name, id",
+      "SELECT id FROM entity_suggestion_candidates WHERE status='active' AND reason!='token_overlap' ORDER BY confidence DESC, affectedItemCount DESC, sourceEntityNormalized, id",
+      "SELECT requestId FROM ai_request_receipts ORDER BY createdAt DESC, id DESC",
+    ]) {
+      expect(runSqlite(db, `EXPLAIN QUERY PLAN ${query} LIMIT 20 OFFSET 40`)).not.toContain("TEMP B-TREE");
     }
     const seed = () => promisify(execFile)(process.execPath, ["--import", "tsx", "scripts/seed-defaults.ts"], {
       env: { ...process.env, DATABASE_URL: `file:${db}` },

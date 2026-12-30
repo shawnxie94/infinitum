@@ -592,6 +592,7 @@ model AiRequestReceipt {
   @@index([taskRunId, status])
   @@index([status, createdAt])
   @@index([createdAt])
+  @@index([createdAt, id])
   @@index([responseExpiresAt])
   @@map("ai_request_receipts")
 }
@@ -813,6 +814,7 @@ model Entity {
   targetSuggestionCandidates EntitySuggestionCandidate[] @relation("EntitySuggestionCandidateTarget")
 
   @@index([name])
+  @@index([updatedAt(sort: Desc), name, id])
   @@map("entities")
 }
 
@@ -864,6 +866,7 @@ model EntitySuggestionCandidate {
   targetEntity           Entity      @relation("EntitySuggestionCandidateTarget", fields: [targetEntityId], references: [id], onDelete: Cascade)
 
   @@unique([sourceEntityNormalized, targetEntityNormalized])
+  @@index([status, confidence(sort: Desc), affectedItemCount(sort: Desc), sourceEntityNormalized, id], map: "entity_suggestion_candidates_rank_idx")
   @@index([status, confidence])
   @@index([status, affectedItemCount])
   @@index([expiresAt])

@@ -403,7 +403,7 @@ export async function listSourcesForAdmin(params: {
     prisma.source.findMany({
       where,
       include: { group: true },
-      orderBy: [{ name: "asc" }],
+      orderBy: [{ name: "asc" }, { id: "asc" }],
       take: params.pageSize,
       skip: (params.page - 1) * params.pageSize,
     }),

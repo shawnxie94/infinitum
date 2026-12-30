@@ -523,6 +523,21 @@ describe("/api/admin/settings", () => {
 });
 
 describe("/api/admin/settings/sources", () => {
+  it("paginates 101 same-name sources by id including the empty final page", async () => {
+    requireAdmin.mockResolvedValue(undefined);
+    const ids = Array.from({ length: 101 }, (_, i) => `tie-${String(i).padStart(3, "0")}`);
+    await prisma.source.createMany({ data: [...ids].reverse().map((id) => ({
+      id, name: "OPML-Tie", siteUrl: "https://example.org", rssUrl: `https://example.org/${id}`,
+    })) });
+    const { GET } = await import("@/app/api/admin/settings/sources/route");
+    const pages = await Promise.all([1, 2, 3].map(async (page) => {
+      const response = await GET(new Request(`http://localhost/api/admin/settings/sources?search=OPML-Tie&page=${page}&pageSize=100`));
+      return response.json();
+    }));
+    expect(pages.map((page) => page.sources.length)).toEqual([100, 1, 0]);
+    expect(pages.flatMap((page) => page.sources.map((source: { id: string }) => source.id))).toEqual(ids);
+  });
+
   it("returns aggregation detection flags in the paginated source list", async () => {
     requireAdmin.mockResolvedValue(undefined);
     await prisma.item.deleteMany();

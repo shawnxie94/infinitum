@@ -110,6 +110,21 @@ describe("/api/admin/items/aggregation", () => {
     });
   });
 
+  it.each(["Split Child 1", "Split Child 2"])("searches both relations but counts only linked URLs for %s", async (search) => {
+    const { listAggregationSplitParents, getAggregationSplitParent } = await import("@/lib/feed/repository");
+    await prisma.item.update({ where: { id: "split-parent" }, data: { summaryText: null, rssContent: "回退" } });
+    await prisma.item.update({ where: { id: "split-child-1" }, data: {
+      parentItemId: null, originalUrl: "https://SPLIT.example.com/posts/parent/#section",
+    } });
+    await prisma.aggregationSplitLink.create({ data: {
+      parentItemId: "split-parent", childItemId: "split-child-1", eventIndex: 0, fingerprint: "linked", oneLiner: "linked",
+    } });
+    const result = await listAggregationSplitParents(1, 20, { search });
+    expect(result.items).toMatchObject([{ childCount: 1, parentUrlCount: 1, eventUrlCount: 0, summary: "回退" }]);
+    expect(result.items[0]).not.toHaveProperty("children");
+    expect(await getAggregationSplitParent("split-parent")).toMatchObject({ children: [{ id: "split-child-1" }] });
+  });
+
   it("lists split parents for admins", async () => {
     requireAdmin.mockResolvedValue(undefined);
 

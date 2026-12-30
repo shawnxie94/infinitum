@@ -91,6 +91,30 @@ describe("/api/admin/settings/entities", () => {
     await prisma.source.deleteMany();
   });
 
+  it.each(["usage_desc", "alias_desc", "name_asc", "updated_desc"])("breaks %s ties by id across pages", async (sort) => {
+    const { listAdminEntities } = await import("@/lib/entities/service");
+    const updatedAt = new Date();
+    await prisma.entity.createMany({ data: ["c", "b", "a"].map((id) => ({
+      id, normalized: id, name: "same", updatedAt,
+    })) });
+    const pages = await Promise.all([1, 2, 3].map((page) => listAdminEntities({ page, pageSize: 2, sort })));
+    expect(pages.flatMap((page) => page.entities.map((entity) => entity.id))).toEqual(["a", "b", "c"]);
+    expect(pages[2].entities).toEqual([]);
+  });
+
+  it.each(["confidence_desc", "affected_desc"])("breaks suggestion %s ties by id", async (sort) => {
+    const { listAdminEntitySuggestions } = await import("@/lib/entities/service");
+    const ids = ["c", "b", "a"];
+    await prisma.entity.createMany({ data: [...ids, "source"].map((id) => ({ id, name: id, normalized: id })) });
+    await prisma.entitySuggestionCandidate.createMany({ data: ids.map((id) => ({
+      id, pairKey: id, sourceEntityId: "source", sourceEntityNormalized: "source",
+      targetEntityId: id, targetEntityNormalized: id, confidence: 0.9,
+      affectedItemCount: 1, reason: "edit_distance", expiresAt: new Date(),
+    })) });
+    const pages = await Promise.all([1, 2].map((page) => listAdminEntitySuggestions({ page, pageSize: 2, sort })));
+    expect(pages.flatMap((page) => page.suggestions.map((row) => row.id))).toEqual(["a", "b", "c"]);
+  });
+
   it("lists entities with usage and aliases for admins", async () => {
     await createSourceAndItems();
     const entity = await prisma.entity.create({

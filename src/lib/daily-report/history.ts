@@ -149,6 +149,7 @@ export async function listDailyReportRevisions(rawDate: string): Promise<DailyRe
   if (!report) return [];
   const revisions = await prisma.dailyReportRevision.findMany({
     where: { dailyReportId: report.id },
+    select: { id: true, revisionNo: true, action: true, status: true, title: true, createdAt: true },
     orderBy: { revisionNo: "desc" },
   });
   return revisions.map((revision) => ({

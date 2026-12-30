@@ -48,16 +48,63 @@ type AggregationSplitChildWithSource = Item & {
   cluster?: { id: string; title: string } | null;
 };
 
-type AggregationSplitLinkWithChild = {
-  eventIndex: number;
-  child: AggregationSplitChildWithSource;
-};
+const summarySelect = {
+  ...aggregationParentSelect,
+  publishedAt: true,
+  summaryText: true,
+  rssExcerpt: true,
+  qualityScore: true,
+  source: { select: { name: true } },
+} satisfies Prisma.ItemSelect;
 
-type AggregationSplitParentWithChildren = Item & {
-  source: Pick<Source, "name">;
-  children: AggregationSplitChildWithSource[];
-  aggregationSplitChildren: AggregationSplitLinkWithChild[];
-};
+type SummaryFields = Pick<Item, "id" | "summaryText" | "rssExcerpt">;
+type BodyFields = Pick<Item, "fullText" | "rssContent">;
+
+async function withSummaryFallback<T extends SummaryFields>(items: T[]) {
+  const ids = items
+    .filter((item) => !normalizeDisplaySummary(item.summaryText) && !normalizeDisplaySummary(item.rssExcerpt))
+    .map((item) => item.id);
+  const bodies = new Map<string, string | null>();
+  // Unbounded cluster details can exceed SQLite's bind parameter limit.
+  for (let offset = 0; offset < ids.length; offset += 500) {
+    const rows = await prisma.$queryRaw<{ id: string; body: string | null }[]>`
+      SELECT id, COALESCE("fullText", "rssContent") AS body FROM items
+      WHERE id IN (${Prisma.join(ids.slice(offset, offset + 500))})
+    `;
+    for (const row of rows) bodies.set(row.id, row.body);
+  }
+  return items.map((item) => ({ ...item, fullText: bodies.get(item.id) ?? null, rssContent: null }));
+}
+
+const reviewSelect = {
+  ...summarySelect,
+  author: true, moderationStatus: true, moderationReason: true, moderationDetail: true,
+  filterReason: true, qualityRationale: true,
+} satisfies Prisma.ItemSelect;
+
+const splitParentSelect = {
+  ...summarySelect,
+  createdAt: true, aggregationCheckedAt: true, status: true, moderationStatus: true,
+  aggregationParseStatus: true, errorMessage: true,
+} satisfies Prisma.ItemSelect;
+
+const memberSelect = {
+  ...summarySelect,
+  sourceId: true, author: true,
+  source: { select: { name: true, group: { select: { id: true, name: true, color: true } } } },
+  parent: { select: aggregationParentSelect },
+  eventType: true, eventSubject: true, eventAction: true, eventObject: true, eventDate: true,
+} satisfies Prisma.ItemSelect;
+
+const adminClusterSelect = {
+  id: true, title: true, summary: true, score: true, itemCount: true,
+  latestPublishedAt: true, updatedAt: true, status: true,
+  eventType: true, eventSubject: true, eventAction: true, eventObject: true, eventDate: true,
+  feedStatsUpdatedAt: true, displayAverageScore: true, displayItemCount: true,
+  displaySourceCount: true, displayQualityScore: true,
+} satisfies Prisma.ContentClusterSelect;
+
+type AdminMember = Prisma.ItemGetPayload<{ select: typeof memberSelect }> & BodyFields;
 
 type FeedEntryRow = {
   id: string;
@@ -85,31 +132,9 @@ type CountRow = {
   total: bigint;
 };
 
-type IdRow = {
-  id: string;
+type ClusterWithPreviewItems = Prisma.ContentClusterGetPayload<{ select: typeof adminClusterSelect }> & {
+  items: AdminMember[];
 };
-
-type ClusterWithPreviewItems = Prisma.ContentClusterGetPayload<{
-  include: {
-    items: {
-      include: {
-        source: {
-          include: {
-            group: true;
-          };
-        };
-        parent: {
-          select: {
-            id: true;
-            originalTitle: true;
-            translatedTitle: true;
-            originalUrl: true;
-          };
-        };
-      };
-    };
-  };
-}>;
 
 type FeedGroupCountRow = {
   id: string;
@@ -482,7 +507,7 @@ export function toFetchRunSnapshot(run: FetchRun, overrides?: { itemsAdded?: num
   };
 }
 
-function mapItemToClusterPreview(item: ItemWithSource): FeedClusterPreviewItemDTO {
+function mapItemToClusterPreview(item: ItemWithSource | AdminMember): FeedClusterPreviewItemDTO {
   return {
     id: item.id,
     title: getDisplayTitle(item.originalTitle, item.translatedTitle),
@@ -601,7 +626,7 @@ function selectDominantGroupBadge(items: ItemWithSource[], selectedGroup: GroupB
   })[0]?.group ?? null;
 }
 
-export function mapItemToReviewItem(item: ItemWithSource): ReviewItemDTO {
+export function mapItemToReviewItem(item: Prisma.ItemGetPayload<{ select: typeof reviewSelect }> & BodyFields): ReviewItemDTO {
   return {
     id: item.id,
     title: getDisplayTitle(item.originalTitle, item.translatedTitle),
@@ -635,13 +660,9 @@ function normalizeUrlForSplitComparison(value: string) {
   }
 }
 
-function isChildUsingParentUrl(child: Pick<Item, "originalUrl">, parent: Pick<Item, "originalUrl">) {
-  return normalizeUrlForSplitComparison(child.originalUrl) === normalizeUrlForSplitComparison(parent.originalUrl);
-}
-
 function mapAggregationSplitChildToDto(
   child: AggregationSplitChildWithSource,
-  parent: Pick<Item, "originalUrl">,
+  usesParentUrl: boolean,
 ): AggregationSplitChildDTO {
   return {
     id: child.id,
@@ -661,18 +682,27 @@ function mapAggregationSplitChildToDto(
     eventDate: child.eventDate,
     clusterId: child.clusterId,
     clusterTitle: child.cluster?.title ?? null,
-    usesParentUrl: isChildUsingParentUrl(child, parent),
+    usesParentUrl,
   };
 }
 
-function mapAggregationSplitParentToDto(
-  parent: AggregationSplitParentWithChildren,
-  options?: { includeChildren?: boolean },
+function mapAggregationSplitParentToDto<T extends Pick<Item, "originalUrl">>(
+  parent: Prisma.ItemGetPayload<{ select: typeof splitParentSelect }> & BodyFields & {
+    children: T[];
+    aggregationSplitChildren: { child: T }[];
+  },
+  mapChild?: (child: T, usesParentUrl: boolean) => AggregationSplitChildDTO,
 ): AggregationSplitParentDTO {
   const linkedChildren = parent.aggregationSplitChildren.map((link) => link.child);
-  const sourceChildren = linkedChildren.length > 0 ? linkedChildren : parent.children;
-  const children = sourceChildren.map((child) => mapAggregationSplitChildToDto(child, parent));
-  const parentUrlCount = children.filter((child) => child.usesParentUrl).length;
+  const children = linkedChildren.length > 0 ? linkedChildren : parent.children;
+  const parentUrl = normalizeUrlForSplitComparison(parent.originalUrl);
+  const details: AggregationSplitChildDTO[] = [];
+  let parentUrlCount = 0;
+  for (const child of children) {
+    const usesParentUrl = normalizeUrlForSplitComparison(child.originalUrl) === parentUrl;
+    if (usesParentUrl) parentUrlCount++;
+    if (mapChild) details.push(mapChild(child, usesParentUrl));
+  }
 
   return {
     id: parent.id,
@@ -691,7 +721,7 @@ function mapAggregationSplitParentToDto(
     eventUrlCount: children.length - parentUrlCount,
     parentUrlCount,
     qualityScore: parent.qualityScore,
-    ...(options?.includeChildren ? { children } : {}),
+    ...(mapChild ? { children: details } : {}),
   };
 }
 
@@ -899,30 +929,6 @@ async function getClusterScoreStatsByCluster(clusterIds: string[]) {
         qualityScore: toNumber(row.qualityScore),
       },
     ]),
-  );
-}
-
-async function getLatestItemUpdatedAtByCluster(clusterIds: string[]) {
-  if (clusterIds.length === 0) {
-    return new Map<string, Date>();
-  }
-
-  const rows = await prisma.item.groupBy({
-    by: ["clusterId"],
-    where: {
-      clusterId: { in: clusterIds },
-      status: "processed",
-      moderationStatus: {
-        in: [...DISPLAYABLE_MODERATION_STATUSES],
-      },
-    },
-    _max: {
-      updatedAt: true,
-    },
-  });
-
-  return new Map(
-    rows.flatMap((row) => (row.clusterId && row._max.updatedAt ? [[row.clusterId, row._max.updatedAt] as const] : [])),
   );
 }
 
@@ -2110,7 +2116,7 @@ export async function listFilteredItems(page = 1, pageSize = 20, filters?: Filte
   const [items, total] = await Promise.all([
     prisma.item.findMany({
       where,
-      include: { source: true },
+      select: reviewSelect,
       orderBy: [{ publishedAt: "desc" }, { createdAt: "desc" }, { id: "desc" }],
       take: pageSize,
       skip,
@@ -2118,7 +2124,7 @@ export async function listFilteredItems(page = 1, pageSize = 20, filters?: Filte
     prisma.item.count({ where }),
   ]);
 
-  return { items: items.map(mapItemToReviewItem), total, page, pageSize };
+  return { items: (await withSummaryFallback(items)).map(mapItemToReviewItem), total, page, pageSize };
 }
 
 export type AggregationSplitQuery = {
@@ -2193,7 +2199,7 @@ const aggregationSplitParentInclude = {
         },
       },
     },
-    orderBy: [{ publishedAt: "desc" }, { createdAt: "desc" }],
+    orderBy: [{ publishedAt: "desc" }, { createdAt: "desc" }, { id: "desc" }],
   },
   aggregationSplitChildren: {
     include: {
@@ -2213,7 +2219,7 @@ const aggregationSplitParentInclude = {
         },
       },
     },
-    orderBy: [{ eventIndex: "asc" }, { createdAt: "asc" }],
+    orderBy: [{ eventIndex: "asc" }, { createdAt: "asc" }, { id: "asc" }],
   },
 } satisfies Prisma.ItemInclude;
 
@@ -2227,8 +2233,18 @@ export async function listAggregationSplitParents(
   const [items, total] = await Promise.all([
     prisma.item.findMany({
       where,
-      include: aggregationSplitParentInclude,
-      orderBy: [{ aggregationCheckedAt: "desc" }, { updatedAt: "desc" }, { createdAt: "desc" }],
+      select: {
+        ...splitParentSelect,
+        children: {
+          select: { originalUrl: true },
+          orderBy: aggregationSplitParentInclude.children.orderBy,
+        },
+        aggregationSplitChildren: {
+          select: { child: { select: { originalUrl: true } } },
+          orderBy: aggregationSplitParentInclude.aggregationSplitChildren.orderBy,
+        },
+      },
+      orderBy: [{ aggregationCheckedAt: "desc" }, { updatedAt: "desc" }, { createdAt: "desc" }, { id: "desc" }],
       take: pageSize,
       skip,
     }),
@@ -2236,7 +2252,7 @@ export async function listAggregationSplitParents(
   ]);
 
   return {
-    items: items.map((item) => mapAggregationSplitParentToDto(item)),
+    items: (await withSummaryFallback(items)).map((item) => mapAggregationSplitParentToDto(item)),
     total,
     page,
     pageSize,
@@ -2252,7 +2268,7 @@ export async function getAggregationSplitParent(parentItemId: string) {
     include: aggregationSplitParentInclude,
   });
 
-  return item ? mapAggregationSplitParentToDto(item, { includeChildren: true }) : null;
+  return item ? mapAggregationSplitParentToDto(item, mapAggregationSplitChildToDto) : null;
 }
 
 export type AdminClusterQueryOptions = {
@@ -2315,167 +2331,85 @@ export async function listAdminClusters(
     ORDER BY MAX(latest_items."updatedAt") DESC, MAX(cc."updatedAt") DESC, cc.id DESC
   `;
 
-  if (searchCte) {
-    const [idRows, totalRows] = await Promise.all([
-      prisma.$queryRaw<IdRow[]>(Prisma.sql`
-        ${searchCte}
-        SELECT cc.id
-        FROM "content_clusters" cc
-        INNER JOIN matched_clusters mc ON mc.id = cc.id
-        ${itemUpdatedJoin}
-        ${whereClause}
-        GROUP BY cc.id
-        ${havingClause}
-        ${orderByLatestItemUpdatedAt}
-        LIMIT ${pageSize}
-        OFFSET ${skip}
-      `),
-      prisma.$queryRaw<CountRow[]>(Prisma.sql`
-        ${searchCte}
-        SELECT COUNT(*) AS total FROM (
-          SELECT cc.id
-          FROM "content_clusters" cc
-          INNER JOIN matched_clusters mc ON mc.id = cc.id
-          ${itemUpdatedJoin}
-          ${whereClause}
-          GROUP BY cc.id
-          ${havingClause}
-        ) matched_admin_clusters
-      `),
-    ]);
-    const ids = idRows.map((row) => row.id);
-    const order = new Map(ids.map((id, index) => [id, index]));
-    const [clusters, latestItemUpdatedAtByCluster] = await Promise.all([
-      ids.length > 0
-        ? prisma.contentCluster.findMany({
-            where: { id: { in: ids } },
-            include: {
-              items: {
-                where: {
-                  status: "processed",
-                  moderationStatus: {
-                    in: [...DISPLAYABLE_MODERATION_STATUSES],
-                  },
-                },
-                include: {
-                  source: {
-                    include: {
-                      group: true,
-                    },
-                  },
-                  parent: {
-                    select: aggregationParentSelect,
-                  },
-                },
-                orderBy: [{ publishedAt: "desc" }, { createdAt: "desc" }],
-                take: 5,
-              },
-            },
-        })
-        : [],
-      getLatestItemUpdatedAtByCluster(ids),
-    ]);
-    const liveScoreStatsByCluster = await getClusterScoreStatsByCluster(
-      clusters.filter((cluster) => !cluster.feedStatsUpdatedAt).map((cluster) => cluster.id),
-    );
-    const mappedClusters = clusters
-      .sort((left, right) => (order.get(left.id) ?? 0) - (order.get(right.id) ?? 0))
-      .map((cluster) =>
-        mapClusterToAdminDto(
-          cluster,
-          latestItemUpdatedAtByCluster.get(cluster.id),
-          getPrecomputedClusterScoreStats(cluster) ?? liveScoreStatsByCluster.get(cluster.id),
-        ),
-      );
-
-    return {
-      clusters: mappedClusters,
-      total: toNumber(totalRows[0]?.total ?? BigInt(0)),
-      page,
-      pageSize,
-    };
-  }
-
+  const grouped = Prisma.sql`
+    FROM "content_clusters" cc
+    ${searchCte ? Prisma.sql`INNER JOIN matched_clusters mc ON mc.id = cc.id` : Prisma.empty}
+    ${itemUpdatedJoin}
+    ${whereClause}
+    GROUP BY cc.id
+    ${havingClause}
+  `;
   const [idRows, totalRows] = await Promise.all([
-    prisma.$queryRaw<IdRow[]>(Prisma.sql`
-      SELECT cc.id
-      FROM "content_clusters" cc
-      ${itemUpdatedJoin}
-      ${whereClause}
-      GROUP BY cc.id
-      ${havingClause}
+    prisma.$queryRaw<{ id: string; latest: bigint | string | null }[]>(Prisma.sql`
+      ${searchCte ?? Prisma.empty}
+      SELECT cc.id, MAX(latest_items."updatedAt") AS latest
+      ${grouped}
       ${orderByLatestItemUpdatedAt}
-      LIMIT ${pageSize}
-      OFFSET ${skip}
+      LIMIT ${pageSize} OFFSET ${skip}
     `),
     prisma.$queryRaw<CountRow[]>(Prisma.sql`
-      SELECT COUNT(*) AS total FROM (
-        SELECT cc.id
-        FROM "content_clusters" cc
-        ${itemUpdatedJoin}
-        ${whereClause}
-        GROUP BY cc.id
-        ${havingClause}
-      ) matched_admin_clusters
+      ${searchCte ?? Prisma.empty}
+      SELECT COUNT(*) AS total FROM (SELECT cc.id ${grouped}) matched_admin_clusters
     `),
   ]);
   const ids = idRows.map((row) => row.id);
-  const order = new Map(ids.map((id, index) => [id, index]));
-  const [clusters, latestItemUpdatedAtByCluster] = await Promise.all([
-    ids.length > 0
-      ? prisma.contentCluster.findMany({
-          where: { id: { in: ids } },
-          include: {
-            items: {
-              where: {
-                status: "processed",
-                moderationStatus: {
-                  in: [...DISPLAYABLE_MODERATION_STATUSES],
-                },
-              },
-              include: {
-                source: {
-                  include: {
-                    group: true,
-                  },
-                },
-                parent: {
-                  select: aggregationParentSelect,
-                },
-              },
-              orderBy: [{ publishedAt: "desc" }, { createdAt: "desc" }],
-              take: 5,
-            },
-          },
-      })
-      : [],
-    getLatestItemUpdatedAtByCluster(ids),
+  const total = toNumber(totalRows[0]?.total ?? BigInt(0));
+  if (!ids.length) return { clusters: [], total, page, pageSize };
+
+  const [clusters, ranked] = await Promise.all([
+    prisma.contentCluster.findMany({ where: { id: { in: ids } }, select: adminClusterSelect }),
+    prisma.$queryRaw<{ id: string; clusterId: string }[]>`
+      SELECT id, "clusterId" FROM (
+        SELECT id, "clusterId", ROW_NUMBER() OVER (
+          PARTITION BY "clusterId" ORDER BY "publishedAt" DESC, "createdAt" DESC, id DESC
+        ) AS position
+        FROM items
+        WHERE "clusterId" IN (${Prisma.join(ids)}) AND status = 'processed'
+          AND "moderationStatus" IN (${Prisma.join([...DISPLAYABLE_MODERATION_STATUSES])})
+      ) WHERE position <= 5 ORDER BY "clusterId", position
+    `,
   ]);
+  const members = ranked.length
+    ? await prisma.item.findMany({
+        where: {
+          id: { in: ranked.map((row) => row.id) },
+          status: "processed",
+          moderationStatus: { in: [...DISPLAYABLE_MODERATION_STATUSES] },
+        },
+        select: { ...memberSelect, clusterId: true },
+      }).then(withSummaryFallback)
+    : [];
+  const byId = new Map(members.map((item) => [item.id, item]));
+  const previews = new Map<string, AdminMember[]>();
+  for (const row of ranked) {
+    const item = byId.get(row.id);
+    if (item?.clusterId !== row.clusterId) continue;
+    const items = previews.get(row.clusterId) ?? [];
+    items.push(item);
+    previews.set(row.clusterId, items);
+  }
   const liveScoreStatsByCluster = await getClusterScoreStatsByCluster(
     clusters.filter((cluster) => !cluster.feedStatsUpdatedAt).map((cluster) => cluster.id),
   );
-
-  const mappedClusters = clusters
-    .sort((left, right) => (order.get(left.id) ?? 0) - (order.get(right.id) ?? 0))
-    .map((cluster) =>
-      mapClusterToAdminDto(
-        cluster,
-        latestItemUpdatedAtByCluster.get(cluster.id),
-        getPrecomputedClusterScoreStats(cluster) ?? liveScoreStatsByCluster.get(cluster.id),
-      ),
-    );
-  return {
-    clusters: mappedClusters,
-    total: toNumber(totalRows[0]?.total ?? BigInt(0)),
-    page,
-    pageSize,
-  };
+  const clustersById = new Map(clusters.map((cluster) => [cluster.id, cluster]));
+  const mappedClusters = idRows.flatMap(({ id, latest }) => {
+    const cluster = clustersById.get(id);
+    if (!cluster) return [];
+    const entry = { ...cluster, items: previews.get(id) ?? [] };
+    return [mapClusterToAdminDto(
+      entry,
+      latest == null ? null : new Date(typeof latest === "bigint" ? Number(latest) : latest),
+      getPrecomputedClusterScoreStats(entry) ?? liveScoreStatsByCluster.get(id),
+    )];
+  });
+  return { clusters: mappedClusters, total, page, pageSize };
 }
 
 export async function getAdminCluster(clusterId: string) {
-  const cluster = await prisma.contentCluster.findUnique({
+  const row = await prisma.contentCluster.findUnique({
     where: { id: clusterId },
-    include: {
+    select: {
+      ...adminClusterSelect,
       items: {
         where: {
           status: "processed",
@@ -2483,25 +2417,17 @@ export async function getAdminCluster(clusterId: string) {
             in: [...DISPLAYABLE_MODERATION_STATUSES],
           },
         },
-        include: {
-          source: {
-            include: {
-              group: true,
-            },
-          },
-          parent: {
-            select: aggregationParentSelect,
-          },
-        },
-        orderBy: [{ publishedAt: "desc" }, { createdAt: "desc" }],
+        select: { ...memberSelect, updatedAt: true },
+        orderBy: [{ publishedAt: "desc" }, { createdAt: "desc" }, { id: "desc" }],
       },
     },
   });
 
-  if (!cluster) {
+  if (!row) {
     return null;
   }
 
+  const cluster = { ...row, items: await withSummaryFallback(row.items) };
   const latestItemUpdatedAt = cluster.items.reduce<Date | null>((latest, item) => {
     if (!latest || item.updatedAt.getTime() > latest.getTime()) {
       return item.updatedAt;
@@ -2520,7 +2446,7 @@ export async function getAdminCluster(clusterId: string) {
       AND d."appliedAt" IS NULL
       AND other."status" = 'active'
       AND (d."leftClusterId" = ${clusterId} OR d."rightClusterId" = ${clusterId})
-    ORDER BY d."createdAt" DESC
+    ORDER BY d."createdAt" DESC, d.id DESC
     LIMIT 10
   `;
 

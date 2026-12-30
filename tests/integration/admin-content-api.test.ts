@@ -1,3 +1,4 @@
+import { PrismaClient } from "@prisma/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { prisma } from "@/lib/db";
@@ -128,6 +129,44 @@ describe("/api/admin/items", () => {
         language: "en",
       },
     });
+  });
+
+  it.each([1, 2])("batches only missing summaries across tied filtered pages (page %i)", async (page) => {
+    const database = await import("@/lib/db");
+    const { listFilteredItems } = await import("@/lib/feed/repository");
+    const template = await prisma.item.findUniqueOrThrow({ where: { id: "item-filtered" } });
+    const createdAt = new Date();
+    await prisma.item.createMany({ data: Array.from({ length: 40 }, (_, index) => {
+      const id = `fallback-${String(index).padStart(2, "0")}`;
+      return {
+        ...template, id, urlHash: id, originalTitle: id, createdAt, summaryText: "<b>摘要：</b>",
+        rssExcerpt: "x".repeat(2000), fullText: [null, "", "正文", "x".repeat(2000)][index % 4],
+        rssContent: "RSS",
+      };
+    }) });
+    const reader = new PrismaClient({
+      datasourceUrl: process.env.DATABASE_URL,
+      log: [{ emit: "event", level: "query" }],
+    });
+    const sql: string[] = [];
+    reader.$on("query", ({ query }) => sql.push(query));
+    const connection = vi.spyOn(database, "prisma", "get").mockReturnValue(reader);
+    try {
+      const result = await listFilteredItems(page, 20, { search: "fallback-" });
+      expect(result.total).toBe(40);
+      expect(result.items.map(({ id, summary }) => [id, summary])).toEqual(Array.from({ length: 20 }, (_, i) => {
+        const index = 39 - (page - 1) * 20 - i;
+        return [`fallback-${String(index).padStart(2, "0")}`, ["RSS", "暂无摘要", "正文", "暂无摘要"][index % 4]];
+      }));
+      const bodies = sql.filter((query) => /fullText|rssContent/.test(query));
+      expect(bodies).toHaveLength(1);
+      expect(bodies[0]).toContain('COALESCE("fullText", "rssContent")');
+      expect(bodies[0].match(/\?/g)).toHaveLength(20);
+      expect(sql.some((query) => query.includes("summaryText") && query.includes("LIMIT ? OFFSET ?"))).toBe(true);
+    } finally {
+      connection.mockRestore();
+      await reader.$disconnect();
+    }
   });
 
   it("lists filtered items for admins", async () => {

@@ -546,7 +546,14 @@ export async function listAdminAiRequests(input: {
   const [rows, total, budget] = await Promise.all([
     prisma.aiRequestReceipt.findMany({
       where,
-      orderBy: { createdAt: "desc" },
+      select: {
+        requestId: true, operation: true, attemptType: true, model: true, status: true,
+        finishReason: true, errorKind: true, errorMessage: true, responseTruncated: true,
+        parseDiagnosticJson: true, taskRunId: true, stepId: true, workflowId: true, workflowRunId: true,
+        promptTokens: true, completionTokens: true, totalTokens: true, tokenUsageSource: true,
+        createdAt: true, updatedAt: true,
+      },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: limit,
       skip: offset,
     }),

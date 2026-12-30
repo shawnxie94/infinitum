@@ -272,6 +272,7 @@ describe("/api/feed", () => {
       type: "cluster",
       id: "cluster-a",
       title: "OpenAI Agent 发布",
+      itemsPreview: [{ id: "item-a1", summary: "摘要 A" }, { id: "item-a2", summary: "摘要 A2" }],
       itemCount: 2,
       score: 90,
     });

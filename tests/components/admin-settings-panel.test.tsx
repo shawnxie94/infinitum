@@ -263,7 +263,7 @@ function createSourceSettingsFetchMock(
 
     if (method === "GET" && parsedUrl.pathname === "/api/admin/settings/sources") {
       const page = Math.max(1, Number(parsedUrl.searchParams.get("page")) || 1);
-      const pageSize = Math.min(1000, Math.max(1, Number(parsedUrl.searchParams.get("pageSize")) || 10));
+      const pageSize = Math.min(100, Math.max(1, Number(parsedUrl.searchParams.get("pageSize")) || 10));
       const filteredSources = filterSourceFixtures(sources, parsedUrl.searchParams);
       const totalPages = Math.max(1, Math.ceil(filteredSources.length / pageSize));
       const safePage = Math.min(page, totalPages);
@@ -1397,7 +1397,7 @@ describe("AdminSettingsPanel", () => {
     expect(refreshSpy).not.toHaveBeenCalled();
   });
 
-  it("exports OPML with source status and AI parsing metadata", async () => {
+  it.each([0, 100, 101, 1001])("exports all %i sources with OPML metadata", async (count) => {
     const user = userEvent.setup();
     const createObjectUrl = vi.fn<(object: Blob | MediaSource) => string>(() => "blob:opml");
     const revokeObjectUrl = vi.fn();
@@ -1413,7 +1413,12 @@ describe("AdminSettingsPanel", () => {
       value: revokeObjectUrl,
     });
 
-    vi.stubGlobal("fetch", createSourceSettingsFetchMock(buildInitialSettings().sources));
+    const sources = Array.from({ length: count }, (_, i) => ({
+      ...buildInitialSettings().sources[0], id: String(i), name: "A & B", rssUrl: `https://example.com/rss?id=${i}&type=rss`,
+      groupId: i % 2 ? null : "group-1", enabled: i % 2 === 0, weight: 123, isPrimary: true,
+    }));
+    const fetchMock = createSourceSettingsFetchMock(sources);
+    vi.stubGlobal("fetch", fetchMock);
 
     renderWithProviders(<AdminSettingsPanel initialSettings={buildInitialSettings()} />);
 
@@ -1427,23 +1432,69 @@ describe("AdminSettingsPanel", () => {
     });
 
     await user.click(screen.getByRole("tab", { name: "信息源" }));
+    if (!count) {
+      expect(screen.getByRole("button", { name: "导出 OPML" })).toBeDisabled();
+      expect(createObjectUrl).not.toHaveBeenCalled();
+      return;
+    }
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "导出 OPML" })).not.toBeDisabled();
     });
     await user.click(screen.getByRole("button", { name: "导出 OPML" }));
 
-    expect(createObjectUrl).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(createObjectUrl).toHaveBeenCalledTimes(1));
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith("pageSize=100"))).toHaveLength(
+      Math.max(1, Math.ceil(count / 100)),
+    );
     const blob = createObjectUrl.mock.calls[0][0] as Blob;
     const text = await blob.text();
 
     expect(text).toContain('xmlns:infinitum="https://infinitum.app/opml"');
-    expect(text).toContain('infinitum:enabled="true"');
+    const xml = new DOMParser().parseFromString(text, "application/xml");
+    expect(xml.querySelector("parsererror")).toBeNull();
+    expect(xml.querySelectorAll("outline[xmlUrl]")).toHaveLength(count);
+    expect(xml.querySelectorAll('outline[text="Core"] > outline')).toHaveLength(Math.ceil(count / 2));
+    expect(xml.querySelectorAll('body > outline[xmlUrl]')).toHaveLength(Math.floor(count / 2));
+    expect(text).toContain('text="A &amp; B"');
+    expect(text).toContain('infinitum:enabled="false"');
     expect(text).toContain('infinitum:aiParsingEnabled="true"');
     expect(text).toContain('infinitum:aggregationEnabled="true"');
+    expect(text).toContain('infinitum:weight="123"');
+    expect(text).toContain('infinitum:isPrimary="true"');
     expect(appendChild).toHaveBeenCalled();
     expect(click).toHaveBeenCalledTimes(1);
     expect(revokeObjectUrl).toHaveBeenCalledWith("blob:opml");
   });
+
+  it.each(["http", "empty", "duplicate", "total", "page", "group", "structure"])(
+    "aborts OPML before download on invalid second page (%s)", async (failure) => {
+      const sources = Array.from({ length: 201 }, (_, i) => ({ ...buildInitialSettings().sources[0], id: String(i) }));
+      const base = createSourceSettingsFetchMock(sources);
+      const create = vi.fn();
+      Object.defineProperty(URL, "createObjectURL", { configurable: true, value: create });
+      vi.stubGlobal("fetch", async (url: string) => {
+        const response = await base(url);
+        if (!url.endsWith("page=2&pageSize=100")) return response;
+        if (failure === "http") return new Response(null, { status: 500 });
+        const data = await response.json();
+        if (failure === "empty") data.sources = [];
+        if (failure === "duplicate") data.sources[0].id = "0";
+        if (failure === "total") data.total++;
+        if (failure === "page") data.page--;
+        if (failure === "group") data.sources[0].groupId = "missing";
+        if (failure === "structure") data.sources = null;
+        return Response.json(data);
+      });
+      renderWithProviders(<AdminSettingsPanel initialSettings={buildInitialSettings()} />);
+      fireEvent.click(screen.getByRole("tab", { name: "信息源" }));
+      const button = screen.getByRole("button", { name: "导出 OPML" });
+      await waitFor(() => expect(button).toBeEnabled());
+      fireEvent.click(button);
+      expect(await screen.findByText("OPML 导出失败，请刷新后重试")).toBeInTheDocument();
+      expect(create).not.toHaveBeenCalled();
+      expect(base.mock.calls.some(([url]) => String(url).includes("page=3&"))).toBe(false);
+    },
+  );
 
   it("requires confirmation before deleting a source", async () => {
     const user = userEvent.setup();

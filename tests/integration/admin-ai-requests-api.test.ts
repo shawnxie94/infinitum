@@ -1,5 +1,7 @@
+import { PrismaClient } from "@prisma/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import * as database from "@/lib/db";
 import { prisma } from "@/lib/db";
 
 const requireAdmin = vi.fn();
@@ -97,6 +99,30 @@ describe("/api/admin/ai-requests", () => {
     }
     // 最新在前。
     expect(data.requests[0].requestId).toBe("req-6");
+  });
+
+  it("keeps tied request pages disjoint and excludes recovery fields at query time", async () => {
+    const { listAdminAiRequests } = await import("@/lib/ai/request-audit");
+    const createdAt = new Date();
+    const rows = await Promise.all(["a", "b", "c"].map((requestId) => seedReceipt({ requestId, createdAt })));
+    const reader = new PrismaClient({
+      datasourceUrl: process.env.DATABASE_URL,
+      log: [{ emit: "event", level: "query" }],
+    });
+    const sql: string[] = [];
+    reader.$on("query", ({ query }) => sql.push(query));
+    const connection = vi.spyOn(database, "prisma", "get").mockReturnValue(reader);
+    try {
+      const pages = await Promise.all([0, 2, 4].map((offset) => listAdminAiRequests({ limit: 2, offset })));
+      expect(pages.flatMap((page) => page.requests.map((row) => row.requestId))).toEqual(
+        rows.sort((a, b) => b.id.localeCompare(a.id)).map((row) => row.requestId),
+      );
+      expect(sql.filter((query) => query.includes("responseTruncated"))).toHaveLength(3);
+      expect(sql.join()).not.toMatch(/responseRaw|ExpiresAt|Fingerprint|ownerId|claimedAttempt/);
+    } finally {
+      connection.mockRestore();
+      await reader.$disconnect();
+    }
   });
 
   it("支持按 taskRunId 过滤", async () => {

@@ -139,6 +139,25 @@ describe("/api/admin/clusters", () => {
     });
   });
 
+  it.each([null, "OpenAI"])("limits tied previews to five and keeps all visible detail members (%s)", async (search) => {
+    const { listAdminClusters, getAdminCluster } = await import("@/lib/feed/repository");
+    const template = await prisma.item.findUniqueOrThrow({ where: { id: "cluster-item-1" } });
+    const date = new Date("2026-05-10T00:00:00Z");
+    await prisma.item.createMany({ data: Array.from({ length: 8 }, (_, i) => ({
+      ...template, id: `tie-${i}`, urlHash: `tie-${i}`, publishedAt: date, createdAt: date, updatedAt: date,
+      summaryText: null, fullText: "摘要：回退", moderationStatus: i === 7 ? "filtered" as const : "allowed" as const,
+    })) });
+    const { clusters } = await listAdminClusters(1, 20, search);
+    const preview = clusters.find((cluster) => cluster.id === "cluster-1");
+    expect(preview?.items.map((item) => item.id)).toEqual(["tie-6", "tie-5", "tie-4", "tie-3", "tie-2"]);
+    expect(preview?.items.every((item) => item.summary === "回退")).toBe(true);
+    const detail = await getAdminCluster("cluster-1");
+    expect(detail?.itemCount).toBe(9);
+    expect(detail?.items).toHaveLength(9);
+    expect(detail?.items.slice(0, 5)).toEqual(preview?.items);
+    expect(detail?.latestItemUpdatedAt).toEqual(preview?.latestItemUpdatedAt);
+  });
+
   it("lists clusters for admins", async () => {
     requireAdmin.mockResolvedValue(undefined);
 

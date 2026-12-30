@@ -121,6 +121,25 @@ describe("background task persistence", () => {
     expect(await prisma.backgroundTaskRun.count({ where: { id: created.id, status: "running" } })).toBe(1);
   });
 
+  it.each([true, false])("resolves overlapping monitor task titles once (details=%s)", async (includeDetails) => {
+    await ensureDefaultIngestionSchedule();
+    const task = await enqueueTaskRun({
+      kind: "item_reanalyze", triggerType: "admin_action", label: "分析", entityId: "shared",
+    });
+    const titles = vi.spyOn(prisma.item, "findMany").mockResolvedValueOnce([
+      { id: "shared", originalTitle: "Title", translatedTitle: "标题" },
+    ] as Awaited<ReturnType<typeof prisma.item.findMany>>);
+    try {
+      const snapshot = await getBackgroundTaskMonitorSnapshot(new Date(), { includeDetails });
+      expect(titles).toHaveBeenCalledTimes(1);
+      for (const list of [snapshot.runningTasks, snapshot.recentTasks]) {
+        expect(list).toMatchObject([{ id: task.id, entityTitle: "标题" }]);
+      }
+    } finally {
+      titles.mockRestore();
+    }
+  });
+
   it("lists the newest tasks first", async () => {
     await enqueueTaskRun({
       kind: "ingestion",

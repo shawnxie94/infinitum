@@ -956,6 +956,7 @@ function applyAdditiveSchemaUpgrades() {
   });
   runSqlite([dbPath], {
     input: `
+      CREATE INDEX IF NOT EXISTS "background_task_runs_monitor_idx" ON "background_task_runs"(COALESCE("startedAt", "createdAt") DESC, "id" DESC);
       CREATE INDEX IF NOT EXISTS "items_nextProcessingRetryAt_status_moderationStatus_idx" ON "items"("nextProcessingRetryAt", "status", "moderationStatus");
       CREATE INDEX IF NOT EXISTS "items_aggregationParseStatus_nextProcessingRetryAt_idx" ON "items"("aggregationParseStatus", "nextProcessingRetryAt");
       CREATE INDEX IF NOT EXISTS "items_publishedAtKnown_publishedAt_idx" ON "items"("publishedAtKnown", "publishedAt");

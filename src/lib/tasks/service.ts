@@ -912,10 +912,11 @@ export async function getBackgroundTaskMonitorSnapshot(
 
   const snapshotMapper = includeDetails ? toTaskRunSnapshot : toTaskRunListSnapshot;
 
+  const tasks = await attachTaskEntityTitles([...runningTasks, ...recentTasks].map((task) => snapshotMapper(task)));
   return {
     schedule: toTaskScheduleSnapshot(schedule, now),
-    runningTasks: await attachTaskEntityTitles(runningTasks.map((task) => snapshotMapper(task))),
-    recentTasks: await attachTaskEntityTitles(recentTasks.map((task) => snapshotMapper(task))),
+    runningTasks: tasks.slice(0, runningTasks.length),
+    recentTasks: tasks.slice(runningTasks.length),
     recentTotal,
     page,
     pageSize,
