@@ -1,6 +1,6 @@
 import { adminErrorResponse } from "@/lib/admin/http";
 import { requireAdmin } from "@/lib/admin/session";
-import { getSourceMonitorSnapshot } from "@/lib/source-monitor/service";
+import { getAttentionPage, getSourceMonitorSnapshot } from "@/lib/source-monitor/service";
 import type { SourceInactivityBucketKey, SourceMonitorHealthStatus } from "@/lib/source-monitor/types";
 
 const HEALTH_STATUS_VALUES = new Set<SourceMonitorHealthStatus>(["healthy", "failed", "unknown"]);
@@ -41,6 +41,9 @@ export async function GET(request: Request) {
     const { searchParams } = new URL(request.url);
     const page = parsePositiveInteger(searchParams.get("page"), 1);
     const pageSize = Math.min(100, parsePositiveInteger(searchParams.get("pageSize"), 10));
+    if (searchParams.get("attentionOnly") === "1") {
+      return Response.json(await getAttentionPage(new Date(), { page, pageSize }));
+    }
     const healthStatus = parseHealthStatus(searchParams.get("healthStatus"));
     const inactivity = parseInactivity(searchParams.get("inactivity"));
     const groupName = parseGroupName(searchParams.get("groupName"));

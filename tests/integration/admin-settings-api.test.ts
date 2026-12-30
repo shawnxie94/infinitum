@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { prisma } from "@/lib/db";
 
 const requireAdmin = vi.fn();
-const getAdminSettings = vi.fn();
+const readAdminSettings = vi.fn();
 const createModelApiConfig = vi.fn();
 const createPromptConfig = vi.fn();
 const getModelApiConfig = vi.fn();
@@ -25,7 +25,6 @@ vi.mock("@/lib/settings/service", async (importOriginal) => {
 
   return {
     ...actual,
-    getAdminSettings,
     createModelApiConfig,
     createPromptConfig,
     createHeaderLink,
@@ -36,6 +35,8 @@ vi.mock("@/lib/settings/service", async (importOriginal) => {
   };
 });
 
+vi.mock("@/lib/settings/runtime-service", () => ({ readAdminSettings }));
+
 afterEach(() => {
   vi.clearAllMocks();
   vi.resetModules();
@@ -44,7 +45,7 @@ afterEach(() => {
 describe("/api/admin/settings", () => {
   it("returns the settings payload for admins", async () => {
     requireAdmin.mockResolvedValue(undefined);
-    getAdminSettings.mockResolvedValue({
+    readAdminSettings.mockResolvedValue({
       modelApiConfigs: [
         {
           id: "model-1",

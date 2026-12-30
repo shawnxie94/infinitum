@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -250,61 +250,28 @@ describe("SourceMonitorPanel", () => {
     expect(screen.getByText("Unsafe RSS")).toBeInTheDocument();
   });
 
-  it("renders attention sources with actionable reasons in the summary modal", async () => {
+  it.each([false, true])("loads independent attention pages (deep link %s)", async (deepLink) => {
     const user = userEvent.setup();
-
-    renderWithProviders(
-      <SourceMonitorPanel
-        initialSnapshot={buildSnapshot({
-          health: {
-            healthyCount: 9,
-            failedCount: 2,
-            unknownCount: 1,
-            attentionSources: [
-              buildSource({
-                id: "failed-source",
-                name: "Failed Source",
-                healthStatus: "failed",
-                healthMessage: "RSS fetch failed with status 500",
-                attentionReasons: ["抓取异常：RSS fetch failed with status 500"],
-              }),
-            ],
-          },
-        })}
-      />,
-    );
-
-    await user.click(screen.getByRole("button", { name: "异常摘要" }));
-
-    expect(screen.getByRole("dialog", { name: "异常摘要" })).toBeInTheDocument();
-    expect(screen.getByText("Failed Source")).toBeInTheDocument();
-    expect(screen.getAllByText("抓取异常：RSS fetch failed with status 500").length).toBeGreaterThan(0);
-  });
-
-  it("opens the attention summary modal from the initial route intent", () => {
-    renderWithProviders(
-      <SourceMonitorPanel
-        initialOpenAttentionSummary
-        initialSnapshot={buildSnapshot({
-          health: {
-            healthyCount: 9,
-            failedCount: 2,
-            unknownCount: 1,
-            attentionSources: [
-              buildSource({
-                id: "failed-source",
-                name: "Failed Source",
-                healthStatus: "failed",
-                healthMessage: "RSS fetch failed with status 500",
-                attentionReasons: ["抓取异常：RSS fetch failed with status 500"],
-              }),
-            ],
-          },
-        })}
-      />,
-    );
-
-    expect(screen.getByRole("dialog", { name: "异常摘要" })).toBeInTheDocument();
-    expect(screen.getByText("Failed Source")).toBeInTheDocument();
+    const response = (page: number) => Response.json({
+      sources: [buildSource({ name: `Failed ${page}`, attentionReasons: ["抓取异常：500"] })],
+      failedCount: 9, unknownCount: 0,
+      pagination: { page, pageSize: 8, totalItems: 9, totalPages: 2 },
+    });
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(response(1)).mockResolvedValueOnce(response(2));
+    vi.stubGlobal("fetch", fetchMock);
+    renderWithProviders(<SourceMonitorPanel initialOpenAttentionSummary={deepLink}
+      initialSnapshot={buildSnapshot({
+        health: { healthyCount: 0, failedCount: 9, unknownCount: 0, attentionTotal: 9, attentionSources: [] },
+      })} />);
+    if (!deepLink) {
+      expect(fetchMock).not.toHaveBeenCalled();
+      await user.click(screen.getByRole("button", { name: "异常摘要" }));
+    }
+    expect(await screen.findByText("Failed 1")).toBeInTheDocument();
+    expect(screen.getByText("抓取异常：500")).toBeInTheDocument();
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "下一页" }));
+    expect(await screen.findByText("Failed 2")).toBeInTheDocument();
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([1, 2].map((page) =>
+      `/api/admin/monitor/sources?attentionOnly=1&page=${page}&pageSize=8`));
   });
 });

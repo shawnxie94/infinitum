@@ -177,16 +177,29 @@ export function validateEventBriefingConfigInput(input: SaveEventBriefingConfigI
   }
 }
 
-export async function ensureEventBriefingConfig(): Promise<EventBriefingConfig> {
-  const existing = await prisma.eventBriefingConfig.findFirst({
-    orderBy: { createdAt: "asc" },
+export async function readEventBriefingConfig() {
+  const row = await prisma.eventBriefingConfig.findFirst({
+    select: { minRankScore: true, briefingChannelsJson: true },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
   });
+  return {
+    minRankScore: row?.minRankScore ?? 0,
+    channels: parseEventBriefingChannels(row?.briefingChannelsJson ?? "[]"),
+  };
+}
 
-  if (existing) {
-    return existing;
-  }
+export async function ensureEventBriefingConfig(): Promise<EventBriefingConfig> {
+  return prisma.$transaction(async (tx) => {
+    const existing = await tx.eventBriefingConfig.findFirst({
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    });
 
-  return prisma.eventBriefingConfig.create({ data: {} });
+    if (existing) {
+      return existing;
+    }
+
+    return tx.eventBriefingConfig.create({ data: {} });
+  });
 }
 
 export function serializeAdminEventBriefingConfig(config: EventBriefingConfig): AdminEventBriefingConfig {

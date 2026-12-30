@@ -283,7 +283,7 @@ export function AdminPageClient({ headerLinks = [] }: { headerLinks?: AdminHeade
   const [settings, setSettings] = useState<AdminSettingsSnapshot | null>(null);
   useEffect(() => {
     let cancelled = false;
-    fetch("/api/admin/settings")
+    fetch("/api/admin/settings?includeSources=0")
       .then((r) => r.json())
       .then((data: AdminSettingsSnapshot) => {
         if (!cancelled) setSettings(data);

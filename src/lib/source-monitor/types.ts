@@ -49,6 +49,7 @@ export type SourceMonitorHealthSummary = {
   healthyCount: number;
   failedCount: number;
   unknownCount: number;
+  attentionTotal?: number;
   attentionSources?: SourceMonitorEntry[];
 };
 

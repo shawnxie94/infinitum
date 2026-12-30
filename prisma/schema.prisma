@@ -235,6 +235,8 @@ model Item {
   entities                     ItemEntity[]
 
   @@index([sourceId, publishedAt])
+  @@index([sourceId, createdAt])
+  @@index([createdAt])
   @@index([sourceId, status, moderationStatus, isAggregation, createdAt])
   @@index([status, publishedAt])
   @@index([moderationStatus, publishedAt])

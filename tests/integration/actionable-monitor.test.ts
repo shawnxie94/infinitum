@@ -17,6 +17,16 @@ describe("actionable monitor snapshot", () => {
     await prisma.source.deleteMany();
   });
 
+  it("counts every attention source and only returns the first three details", async () => {
+    await prisma.source.createMany({ data: Array.from({ length: 7 }, (_, i) => ({
+      name: `RSS ${i}`, rssUrl: `https://example.com/${i}`, siteUrl: "https://example.com",
+    })) });
+    const { items } = await getActionableMonitorSnapshot();
+    const sources = items.find((item) => item.id === "sources");
+    expect(sources?.count).toBe(7);
+    expect(sources?.details.map((detail) => detail.split("：")[0])).toEqual(["RSS 0", "RSS 1", "RSS 2"]);
+  });
+
   it("summarizes source, entity, cluster, and task action items", async () => {
     await prisma.source.create({
       data: {

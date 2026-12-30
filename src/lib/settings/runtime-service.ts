@@ -16,6 +16,7 @@ import {
 import { listAdminHeaderLinks } from "@/lib/settings/header-link-service";
 import {
   ensureRuntimeConfigSeeded,
+  type RuntimeConfigSeedOptions,
   pickPromptConfigByType,
   resolvePromptSystemPrompt,
   serializeAdminModelApiConfig,
@@ -26,6 +27,7 @@ import {
 } from "@/lib/settings/core";
 import type { AdminSettingsSnapshot, ModelApiConfigRow } from "@/lib/settings/types";
 import { ensureDefaultDailyReportSchedule, ensureDefaultIngestionSchedule, ensureDefaultItemCleanupSchedule, toTaskScheduleSnapshot } from "@/lib/tasks/service";
+import { DEFAULT_INGESTION_SCHEDULE_KEY, DEFAULT_DAILY_REPORT_SCHEDULE_KEY, DEFAULT_ITEM_CLEANUP_SCHEDULE_KEY } from "@/lib/tasks/types";
 
 // 向量模型从模型 API 配置解析：启用中的向量模型行即全局生效（默认标记优先，其次最新创建）
 function serializeRuntimeEmbeddingFromModelConfig(
@@ -155,12 +157,22 @@ export async function getIngestionRuntimeConfig(): Promise<RuntimeConfig> {
   };
 }
 
-export async function getAdminSettings(): Promise<AdminSettingsSnapshot> {
-  // SPEC compatibility_lifecycle：浏览/预览不得改写存储配置。模板迁移只在
-  // 显式保存与运行时激活路径（getIngestionRuntimeConfig）持久化；admin 读
-  // 路径保持原样，v2 模板由编辑器在内存中做迁移预览，不经此处写库。
-  await ensureRuntimeConfigSeeded({ migrateDailyReportTemplates: false });
+export async function initializeRuntime(options: RuntimeConfigSeedOptions = {}) {
+  await ensureRuntimeConfigSeeded(options);
+  await ensureDefaultIngestionSchedule();
+  await ensureDefaultDailyReportSchedule();
+  await ensureDefaultItemCleanupSchedule();
+  await ensureContentExtractionConfig();
+  await ensureEventBriefingConfig();
+}
 
+// 内部兼容入口保留自愈，管理预览不持久化日报模板迁移。
+export async function getAdminSettings(): Promise<AdminSettingsSnapshot> {
+  await initializeRuntime({ migrateDailyReportTemplates: false });
+  return readAdminSettings();
+}
+
+export async function readAdminSettings({ includeSources = true } = {}): Promise<AdminSettingsSnapshot> {
   const [
     modelApiConfigs,
     promptConfigs,
@@ -193,17 +205,21 @@ export async function getAdminSettings(): Promise<AdminSettingsSnapshot> {
     prisma.sourceGroup.findMany({
       orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
     }),
-    prisma.source.findMany({
+    !includeSources ? [] : prisma.source.findMany({
       include: { group: true },
       orderBy: [{ name: "asc" }],
     }),
-    ensureDefaultIngestionSchedule(),
-    ensureDefaultDailyReportSchedule(),
-    ensureDefaultItemCleanupSchedule(),
-    ensureContentExtractionConfig(),
-    ensureEventBriefingConfig(),
+    prisma.taskSchedule.findUnique({ where: { key: DEFAULT_INGESTION_SCHEDULE_KEY } }),
+    prisma.taskSchedule.findUnique({ where: { key: DEFAULT_DAILY_REPORT_SCHEDULE_KEY } }),
+    prisma.taskSchedule.findUnique({ where: { key: DEFAULT_ITEM_CLEANUP_SCHEDULE_KEY } }),
+    prisma.contentExtractionConfig.findFirst({ orderBy: [{ createdAt: "asc" }, { id: "asc" }] }),
+    prisma.eventBriefingConfig.findFirst({ orderBy: [{ createdAt: "asc" }, { id: "asc" }] }),
     listAdminHeaderLinks(),
   ]);
+
+  if (!taskSchedule || !dailyReportSchedule || !cleanupSchedule || !contentExtractionConfig || !eventBriefingConfig) {
+    throw Object.assign(new Error("运行时配置尚未初始化"), { status: 503 });
+  }
 
   const defaultModelConfig = modelApiConfigs.find((config) => config.isDefault && config.type === "chat");
   const latestItemsBySource = sources.length > 0

@@ -322,9 +322,6 @@ export async function runWorkerWatchdogTick(now = new Date()) {
   const recovered = await recoverStaleTaskRuns(now, {
     excludeIds: [...activeTaskRunIds],
   });
-  await ensureDefaultIngestionSchedule();
-  await ensureDefaultDailyReportSchedule();
-  await ensureDefaultItemCleanupSchedule();
   await touchScheduleHeartbeat(now);
   await enqueueScheduledIngestionIfDue(now);
   await enqueueScheduledDailyReportIfDue(now);
@@ -341,9 +338,6 @@ export async function runWorkerCycle(options?: {
   const now = options?.now ?? new Date();
 
   await recoverStaleTaskRuns(now);
-  await ensureDefaultIngestionSchedule();
-  await ensureDefaultDailyReportSchedule();
-  await ensureDefaultItemCleanupSchedule();
   await touchScheduleHeartbeat(now);
   const enqueuedScheduledRun = await enqueueScheduledIngestionIfDue(now);
   const enqueuedScheduledDailyReport = await enqueueScheduledDailyReportIfDue(now);
@@ -408,6 +402,8 @@ export async function startWorkerLoop(options?: {
 }) {
   // Compose currently runs one worker process; it owns startup recovery for the
   // shared Mastra/SQLite store before normal queue polling begins.
+  const { initializeRuntime } = await import("@/lib/settings/runtime-service");
+  await initializeRuntime();
   await recoverWorkerStartupTasks();
 
   // 看护循环与任务执行并行：任务执行期间主 cycle 不运行，

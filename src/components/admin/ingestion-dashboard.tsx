@@ -258,6 +258,21 @@ function isValidMetrics(value: unknown): value is IngestionMetrics {
 export function IngestionDashboard({
   initialOpenSourceAttentionSummary = false,
 }: IngestionDashboardProps = {}) {
+  return (
+    <div className="space-y-8">
+      <MetricsPanel />
+      {/* Source Monitor Panel */}
+      <section className="space-y-3 border-t border-[color:var(--line)] pt-6" aria-label="信息源监控">
+        <SourceMonitorPanel
+          hideStats
+          initialOpenAttentionSummary={initialOpenSourceAttentionSummary}
+        />
+      </section>
+    </div>
+  );
+}
+
+function MetricsPanel() {
   const { showToast } = useToast();
   const [metrics, setMetrics] = useState<IngestionMetrics | null>(null);
   const [loading, setLoading] = useState(true);
@@ -374,14 +389,6 @@ export function IngestionDashboard({
           </div>
         </section>
       </div>
-
-      {/* Source Monitor Panel */}
-      <section className="space-y-3 border-t border-[color:var(--line)] pt-6" aria-label="信息源监控">
-        <SourceMonitorPanel
-          hideStats
-          initialOpenAttentionSummary={initialOpenSourceAttentionSummary}
-        />
-      </section>
     </div>
   );
 }

@@ -123,65 +123,37 @@ function StatCard({
   );
 }
 
-function buildMockAttentionSources(snapshot: SourceMonitorSnapshot) {
-  const now = new Date();
-  const tenDaysAgo = new Date(now.getTime() - 10 * 24 * 60 * 60 * 1000).toISOString();
-  const baseSources = snapshot.sources;
-
-  return Array.from({ length: 12 }).map((_, index): SourceMonitorEntry => {
-    const baseSource = baseSources[index % Math.max(baseSources.length, 1)];
-    const isFailed = index % 3 === 0;
-    const isUnknown = index % 3 === 2;
-    const inactiveDays = 7 + index;
-
-    return {
-      ...(baseSource ?? {
-        rssUrl: "https://example.com/rss.xml",
-        siteUrl: "https://example.com",
-        groupName: "Mock",
-      }),
-      id: `mock-attention-source-${index + 1}`,
-      name: isFailed
-        ? `模拟异常源 ${index + 1}`
-        : isUnknown
-          ? `模拟新接入源 ${index + 1}`
-          : `模拟停更源 ${index + 1}`,
-      healthStatus: isFailed ? "failed" : isUnknown ? "unknown" : "healthy",
-      healthMessage: isFailed ? "RSS fetch failed with status 500" : null,
-      healthCheckedAt: isUnknown ? null : now.toISOString(),
-      lastFetchedAt: isUnknown ? null : now.toISOString(),
-      lastItemCreatedAt: isUnknown ? null : tenDaysAgo,
-      inactiveDays: isUnknown ? null : inactiveDays,
-      itemCount: isUnknown ? 0 : 12 + index,
-      attentionReasons: isFailed
-        ? ["抓取异常：RSS fetch failed with status 500", `${inactiveDays} 天无新增内容`]
-        : isUnknown
-          ? ["尚未完成首次巡检", "尚无入库内容"]
-          : [`${inactiveDays} 天无新增内容`],
-    };
-  });
-}
-
-function AttentionSummaryModal({
-  isOpen,
-  onClose,
-  sources,
-}: {
-  isOpen: boolean;
-  onClose: () => void;
-  sources: SourceMonitorEntry[];
-}) {
+function AttentionSummaryModal({ onClose }: { onClose: () => void }) {
   const [page, setPage] = useState(1);
-  const totalPages = Math.max(1, Math.ceil(sources.length / attentionSummaryPageSize));
-  const currentPage = Math.min(page, totalPages);
-  const visibleSources = sources.slice(
-    (currentPage - 1) * attentionSummaryPageSize,
-    currentPage * attentionSummaryPageSize,
-  );
+  const [result, setResult] = useState<{
+    sources: SourceMonitorEntry[];
+    pagination: SourceMonitorSnapshot["pagination"];
+    failedCount: number;
+    unknownCount: number;
+  } | null>(null);
+  const [error, setError] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    async function load() {
+      try {
+        const response = await fetch(
+          `/api/admin/monitor/sources?attentionOnly=1&page=${page}&pageSize=${attentionSummaryPageSize}`,
+          { signal: controller.signal },
+        );
+        if (!response.ok) throw new Error();
+        const data = await response.json();
+        if (!controller.signal.aborted) setResult(data);
+      } catch {
+        if (!controller.signal.aborted) setError(true);
+      }
+    }
+    void load();
+    return () => controller.abort();
+  }, [page]);
 
   return (
     <ModalShell
-      isOpen={isOpen}
+      isOpen
       onClose={onClose}
       title="异常摘要"
       widthClassName="max-w-2xl"
@@ -189,14 +161,14 @@ function AttentionSummaryModal({
       bodyClassName="min-h-0 flex-1 space-y-3 overflow-y-auto p-4"
       footerClassName="shrink-0 border-t border-[color:var(--line)] bg-[var(--surface-muted)] p-4"
       footer={
-        sources.length > attentionSummaryPageSize ? (
+        result && result.pagination.totalPages > 1 ? (
           <PaginationControls
-            totalItems={sources.length}
-            page={currentPage}
-            totalPages={totalPages}
+            totalItems={result.pagination.totalItems}
+            page={result.pagination.page}
+            totalPages={result.pagination.totalPages}
             pageSize={attentionSummaryPageSize}
             pageSizeOptions={[attentionSummaryPageSize]}
-            onPageChange={setPage}
+            onPageChange={(next) => { setResult(null); setPage(next); }}
             onPageSizeChange={() => setPage(1)}
           />
         ) : null
@@ -204,24 +176,24 @@ function AttentionSummaryModal({
     >
       <div className="grid grid-cols-3 gap-2 rounded-sm border border-[color:var(--line)] bg-[var(--bg-muted)] p-2 text-center text-xs text-[var(--text-2)]">
         <div>
-          <div className="text-lg font-semibold text-[var(--foreground)]">{sources.length}</div>
+          <div className="text-lg font-semibold text-[var(--foreground)]">{result?.pagination.totalItems ?? "—"}</div>
           <div>需关注</div>
         </div>
         <div>
           <div className="text-lg font-semibold text-[var(--foreground)]">
-            {sources.filter((source) => source.healthStatus === "failed").length}
+            {result?.failedCount ?? "—"}
           </div>
           <div>异常</div>
         </div>
         <div>
           <div className="text-lg font-semibold text-[var(--foreground)]">
-            {sources.filter((source) => source.healthStatus === "unknown").length}
+            {result?.unknownCount ?? "—"}
           </div>
           <div>未巡检</div>
         </div>
       </div>
       <div className="space-y-2">
-        {visibleSources.map((source) => (
+        {error ? "加载异常摘要失败" : !result ? "加载中…" : result.sources.map((source) => (
           <div key={source.id} className="rounded-sm border border-[color:var(--line)] bg-[var(--surface)] p-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="min-w-0">
@@ -346,7 +318,6 @@ export function SourceMonitorPanel({
   const [page, setPage] = useState(initialSnapshot?.pagination.page ?? 1);
   const [pageSize, setPageSize] = useState(initialSnapshot?.pagination.pageSize ?? 10);
   const [isRefreshing, setIsRefreshing] = useState(!initialSnapshot);
-  const [isLocalPreviewAvailable, setIsLocalPreviewAvailable] = useState(false);
   const [attentionSummaryOpen, setAttentionSummaryOpen] = useState(initialOpenAttentionSummary);
 
   const inactivityFilterOptions = useMemo(
@@ -379,18 +350,6 @@ export function SourceMonitorPanel({
     inactivityFilter !== "all" ||
     healthStatusFilter !== "all" ||
     groupFilter !== "all";
-
-  const attentionSummarySources = useMemo(
-    () => {
-      const realAttentionSources = snapshot?.health.attentionSources ?? [];
-      if (realAttentionSources.length > 0) {
-        return realAttentionSources;
-      }
-
-      return snapshot && isLocalPreviewAvailable ? buildMockAttentionSources(snapshot) : [];
-    },
-    [isLocalPreviewAvailable, snapshot],
-  );
 
   const fetchSources = useCallback(async () => {
     setIsRefreshing(true);
@@ -438,12 +397,6 @@ export function SourceMonitorPanel({
   // Fetch on mount when no initial data was provided via SSR
   const didInitialFetch = useRef(!!initialSnapshot);
   const shouldSkipInitialEffect = useRef(!!initialSnapshot);
-  useEffect(() => {
-    if (typeof window !== "undefined") {
-      setIsLocalPreviewAvailable(["localhost", "127.0.0.1"].includes(window.location.hostname));
-    }
-  }, []);
-
   useEffect(() => {
     if (!didInitialFetch.current) {
       didInitialFetch.current = true;
@@ -515,7 +468,7 @@ export function SourceMonitorPanel({
           </h2>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {attentionSummarySources.length > 0 ? (
+          {(snapshot?.health.attentionTotal ?? 0) > 0 ? (
             <Button
               onClick={() => setAttentionSummaryOpen(true)}
               variant="secondary"
@@ -597,9 +550,7 @@ export function SourceMonitorPanel({
       </section>
       {attentionSummaryOpen ? (
         <AttentionSummaryModal
-          isOpen={attentionSummaryOpen}
           onClose={() => setAttentionSummaryOpen(false)}
-          sources={attentionSummarySources}
         />
       ) : null}
     </div>

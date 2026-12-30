@@ -14,8 +14,7 @@ import { normalizeEventBriefingTag } from "@/lib/events/types";
 import { withEventBriefingCache } from "@/lib/events/cache";
 import {
   DEFAULT_EVENT_BRIEFING_CHANNEL_ID,
-  ensureEventBriefingConfig,
-  serializeAdminEventBriefingConfig,
+  readEventBriefingConfig,
 } from "@/lib/settings/event-briefing-service";
 
 function clamp(value: number, min: number, max: number) {
@@ -346,7 +345,7 @@ function resolveSelectedChannel(
     ?? channels[0]!;
 }
 
-function getActiveChannels(config: EventBriefingConfigForRuntime) {
+function getActiveChannels(config: Pick<EventBriefingConfigForRuntime, "channels">) {
   return (config.channels.some((channel) => channel.enabled)
     ? config.channels.filter((channel) => channel.enabled)
     : config.channels)
@@ -355,8 +354,7 @@ function getActiveChannels(config: EventBriefingConfigForRuntime) {
 }
 
 async function loadEventBriefingRuntime() {
-  const configRow = await ensureEventBriefingConfig();
-  const config = serializeAdminEventBriefingConfig(configRow);
+  const config = await readEventBriefingConfig();
 
   return {
     config,
@@ -620,9 +618,7 @@ async function loadDailyReportRankedEntries(options: {
 }
 
 export async function resolveDailyReportChannelSourceGroupIds(channelIds?: string[]) {
-  const configRow = await ensureEventBriefingConfig();
-  const config = serializeAdminEventBriefingConfig(configRow);
-  const activeChannels = getActiveChannels(config);
+  const { activeChannels } = await loadEventBriefingRuntime();
   const selectedChannelIds = resolveSelectedChannelIds(activeChannels, channelIds);
   const selectedChannels = activeChannels.filter((channel) => selectedChannelIds.includes(channel.id));
 

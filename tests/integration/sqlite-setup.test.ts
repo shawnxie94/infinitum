@@ -1,4 +1,6 @@
 // @vitest-environment node
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 // @ts-expect-error node:sqlite ships with Node 22, but @types/node@20 lacks declarations.
@@ -65,6 +67,38 @@ function expectPipelineIndexes(dbPath: string) {
 }
 
 describe("sqlite setup", () => {
+  it("upgrades monitor indexes twice and serializes two cold runtime processes", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "infinitum-monitor-"));
+    tempDirs.push(dir);
+    const db = path.join(dir, "runtime.db");
+    const setup = () => execFileSync(process.execPath, ["scripts/setup-sqlite.mjs", db]);
+    setup();
+    runSqlite(db, "DROP INDEX items_sourceId_createdAt_idx; DROP INDEX items_createdAt_idx");
+    for (let i = 0; i < 2; i++) {
+      setup();
+      for (const [query, index] of [
+        ["SELECT createdAt FROM items WHERE sourceId = ? ORDER BY createdAt DESC LIMIT 1", "sourceId_createdAt"],
+        ["SELECT date(createdAt / 1000, 'unixepoch'), COUNT(*) FROM items WHERE createdAt >= ? GROUP BY 1", "createdAt"],
+      ]) {
+        expect(runSqlite(db, `EXPLAIN QUERY PLAN ${query}`)).toContain(`SEARCH items USING COVERING INDEX items_${index}_idx`);
+      }
+    }
+    const seed = () => promisify(execFile)(process.execPath, ["--import", "tsx", "scripts/seed-defaults.ts"], {
+      env: { ...process.env, DATABASE_URL: `file:${db}` },
+    });
+    await Promise.all([seed(), seed()]);
+    const counts = () => runSqlite(db, `SELECT
+      (SELECT count(*) FROM model_api_configs), (SELECT count(*) FROM task_schedules),
+      (SELECT count(*) FROM content_extraction_configs), (SELECT count(*) FROM event_briefing_configs),
+      (SELECT count(*) FROM event_types WHERE key='other' AND enabled),
+      (SELECT count(*) - count(DISTINCT type) FROM prompt_configs)`);
+    expect(counts()).toBe("1|3|1|1|1|0");
+    runSqlite(db, "DELETE FROM sources");
+    await seed();
+    expect(counts()).toBe("1|3|1|1|1|0");
+    expect(runSqlite(db, "SELECT count(*) FROM sources")).toBe("0");
+  }, 30000);
+
   it("adds nullable recovery columns before creating the receipt index on legacy databases", () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "infinitum-receipt-"));
     tempDirs.push(dir);

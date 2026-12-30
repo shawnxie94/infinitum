@@ -5,6 +5,7 @@ import { buildEventFingerprint } from "@/lib/clusters/identity";
 import { normalizeStoredEventType } from "@/lib/clusters/normalization";
 import {
   createEventType,
+  ensureEventTypesRegistrySeeded,
   getEventTypeRegistrySnapshot,
   invalidateEventTypeRegistryCache,
   updateEventType,
@@ -108,7 +109,7 @@ describe("event type registry runtime", () => {
 
   it("does not overwrite runtime registry edits on re-seed", async () => {
     // 首次初始化播种默认。
-    await getEventTypeRegistrySnapshot();
+    await ensureEventTypesRegistrySeeded();
     const financeRow = await prisma.eventType.findUnique({ where: { key: "funding" } });
     expect(financeRow).not.toBeNull();
 
@@ -116,7 +117,7 @@ describe("event type registry runtime", () => {
     invalidateEventTypeRegistryCache();
 
     // 再次 ensure（重启场景）：非空表不重播种。
-    await getEventTypeRegistrySnapshot();
+    await ensureEventTypesRegistrySeeded();
     const reloaded = await prisma.eventType.findUnique({ where: { key: "funding" } });
     expect(reloaded?.label).toBe("投融资");
     expect(reloaded?.enabled).toBe(false);

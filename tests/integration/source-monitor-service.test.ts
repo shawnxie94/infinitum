@@ -1,13 +1,36 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { prisma } from "@/lib/db";
-import { getSourceMonitorSnapshot } from "@/lib/source-monitor/service";
+import { getAttentionPage, getSourceMonitorSnapshot } from "@/lib/source-monitor/service";
 
 describe("source monitor service", () => {
   beforeEach(async () => {
     await prisma.item.deleteMany();
     await prisma.source.deleteMany();
     await prisma.sourceGroup.deleteMany();
+  });
+
+  it("limits both result sets in SQLite with stable ties across 1001 sources", async () => {
+    await prisma.source.createMany({ data: Array.from({ length: 1001 }, (_, index) => ({
+      id: String(index).padStart(4, "0"), name: "same",
+      rssUrl: `https://example.com/${index}`, siteUrl: "https://example.com",
+    })) });
+    const now = new Date();
+    for (const read of [getSourceMonitorSnapshot, getAttentionPage]) {
+      const query = vi.spyOn(prisma, "$queryRaw");
+      try {
+        const page = await read(now, { page: 100, pageSize: 10 });
+        expect(page.pagination.totalItems).toBe(1001);
+        expect(page.sources.map((row) => row.id)).toEqual(Array.from({ length: 10 }, (_, i) => `099${i}`));
+        const sql = query.mock.calls.at(-1)?.[0] as { sql: string; values: unknown[] };
+        expect(sql.sql).toMatch(/LIMIT \? OFFSET \?[\s\S]+COUNT\(\*\) FROM items WHERE sourceId = p.id/);
+        expect(sql.values.slice(-2)).toEqual([10, 990]);
+      } finally {
+        query.mockRestore();
+      }
+      const last = await read(now, { page: 102, pageSize: 10 });
+      expect(last.sources.map((row) => row.id)).toEqual(["1000"]);
+    }
   });
 
   it("reports source health and inactivity buckets for enabled sources", async () => {
@@ -99,12 +122,14 @@ describe("source monitor service", () => {
       weekStaleSource.id,
       staleSource.id,
     ]);
-    expect(snapshot.health.attentionSources?.map((source) => source.id)).toEqual([
+    expect(snapshot.health.attentionTotal).toBe(2);
+    const attention = await getAttentionPage(now, {});
+    expect(attention.sources.map((source) => source.id)).toEqual([
       failedSource.id,
       weekStaleSource.id,
     ]);
-    expect(snapshot.health.attentionSources?.[0]?.attentionReasons).toContain("抓取异常：RSS fetch failed with status 500");
-    expect(snapshot.health.attentionSources?.[1]?.attentionReasons).toContain("10 天无新增内容");
+    expect(attention.sources[0]?.attentionReasons).toContain("抓取异常：RSS fetch failed with status 500");
+    expect(attention.sources[1]?.attentionReasons).toContain("10 天无新增内容");
     expect(dayBucket).toMatchObject({ count: 1 });
     expect(dayBucket).not.toHaveProperty("sources");
     expect(weekBucket).toMatchObject({ count: 1 });

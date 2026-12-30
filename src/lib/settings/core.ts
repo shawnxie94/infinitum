@@ -1,6 +1,6 @@
 import { DEFAULT_ITEM_UNDERSTANDING_PROMPT, PREVIOUS_UNDERSTANDING_PROTOCOL } from "@/config/item-understanding";
 import { JSDOM } from "jsdom";
-import { PromptConfigType } from "@prisma/client";
+import { type Prisma, PromptConfigType } from "@prisma/client";
 
 import {
   DEFAULT_CLUSTER_MERGE_PROMPT,
@@ -660,8 +660,8 @@ const REMOVED_PROMPT_CONFIG_TYPES = [
 const LEGACY_ITEM_UNDERSTANDING_TAG_MARKER = '"tags":';
 const LEGACY_ITEM_UNDERSTANDING_TAG_RULE_MARKER = "tags 返回 0-5 个具体";
 
-async function deleteRemovedPromptConfigTypes() {
-  await prisma.$executeRawUnsafe(
+async function deleteRemovedPromptConfigTypes(tx: Prisma.TransactionClient) {
+  await tx.$executeRawUnsafe(
     `DELETE FROM "prompt_configs" WHERE "type" IN (${REMOVED_PROMPT_CONFIG_TYPES.map(() => "?").join(", ")})`,
     ...REMOVED_PROMPT_CONFIG_TYPES,
   );
@@ -694,8 +694,8 @@ export type RuntimeConfigSeedOptions = {
   migrateDailyReportTemplates?: boolean;
 };
 
-async function upgradePromptUserInstructions() {
-  const legacyConfigs = await prisma.promptConfig.findMany({
+async function upgradePromptUserInstructions(tx: Prisma.TransactionClient) {
+  const legacyConfigs = await tx.promptConfig.findMany({
     select: { id: true, type: true, isDefault: true, prompt: true, userPrompt: true },
   });
 
@@ -712,102 +712,64 @@ async function upgradePromptUserInstructions() {
       continue;
     }
 
-    await prisma.promptConfig.update({
+    await tx.promptConfig.update({
       where: { id: config.id },
       data: { prompt: userPrompt, userPrompt: persistedUserPrompt },
     });
   }
 }
 
-async function ensureModelAndPromptConfigsSeeded(options: RuntimeConfigSeedOptions = {}) {
-  await deleteRemovedPromptConfigTypes();
+async function ensureModelAndPromptConfigsSeeded(tx: Prisma.TransactionClient, options: RuntimeConfigSeedOptions = {}) {
+  await deleteRemovedPromptConfigTypes(tx);
 
   const fileConfig = getRuntimeConfig();
   const [modelConfigCount, promptConfigCount, sourceCount, blacklistCount] = await Promise.all([
-    prisma.modelApiConfig.count(),
-    prisma.promptConfig.count(),
-    prisma.source.count(),
-    prisma.blacklistKeyword.count(),
+    tx.modelApiConfig.count(),
+    tx.promptConfig.count(),
+    tx.source.count(),
+    tx.blacklistKeyword.count(),
   ]);
 
-  await upgradeLegacyItemUnderstandingPrompt();
-  await upgradePreviousDefaultItemUnderstandingPrompt();
-  await upgradeLegacyClusterMergePrompt();
-  await upgradePreviousDefaultDailyReportReviewPrompt();
-  await upgradePromptUserInstructions();
+  await upgradeLegacyItemUnderstandingPrompt(tx);
+  await upgradePreviousDefaultItemUnderstandingPrompt(tx);
+  await upgradeLegacyClusterMergePrompt(tx);
+  await upgradePreviousDefaultDailyReportReviewPrompt(tx);
+  await upgradePromptUserInstructions(tx);
   if (options.migrateDailyReportTemplates !== false) {
-    await upgradeLegacyDailyReportPrompt(fileConfig);
+    await upgradeLegacyDailyReportPrompt(tx, fileConfig);
   }
-  await upgradeLegacyClusterSummaryTokenBudget();
+  await upgradeLegacyClusterSummaryTokenBudget(tx);
 
-  if (
-    modelConfigCount > 0 &&
-    promptConfigCount > 0 &&
-    (sourceCount > 0 || fileConfig.rssSources.length === 0) &&
-    (blacklistCount > 0 || fileConfig.blacklistKeywords.length === 0)
-  ) {
-    const existingTypes = await prisma.promptConfig.findMany({
+  const shouldSeedDefaultSources = sourceCount === 0 && modelConfigCount === 0 && promptConfigCount === 0;
+
+  if (modelConfigCount === 0) {
+    await tx.modelApiConfig.create({
+      data: {
+        name: DEFAULT_MODEL_CONFIG_NAME,
+        baseUrl: fileConfig.modelApi.baseURL,
+        apiKey: fileConfig.modelApi.apiKey,
+        modelName: fileConfig.modelApi.model,
+        ingestionItemConcurrency: fileConfig.ingestion.itemConcurrency,
+        isEnabled: true,
+        isDefault: true,
+      },
+    });
+  }
+
+  // Backfill any missing prompt config types (e.g. added in a newer version)
+  const existingTypes = (
+    await tx.promptConfig.findMany({
       where: { type: { in: ALL_PROMPT_TYPES as unknown as PromptConfigType[] } },
       select: { type: true },
-    });
+    })
+  ).map((row) => row.type);
+  const missingTypes = ALL_PROMPT_TYPES.filter((type) => !existingTypes.includes(type));
 
-    if (ALL_PROMPT_TYPES.every((type) => existingTypes.some((row) => row.type === type))) {
-      return;
-    }
-  }
-
-  await prisma.$transaction(async (tx) => {
-    const shouldSeedDefaultSources = sourceCount === 0 && modelConfigCount === 0 && promptConfigCount === 0;
-
-    if (modelConfigCount === 0) {
-      await tx.modelApiConfig.create({
-        data: {
-          name: DEFAULT_MODEL_CONFIG_NAME,
-          baseUrl: fileConfig.modelApi.baseURL,
-          apiKey: fileConfig.modelApi.apiKey,
-          modelName: fileConfig.modelApi.model,
-          ingestionItemConcurrency: fileConfig.ingestion.itemConcurrency,
-          isEnabled: true,
-          isDefault: true,
-        },
-      });
-    }
-
-    if (promptConfigCount === 0) {
-      await tx.promptConfig.createMany({
-        data: ALL_PROMPT_TYPES.map((type) => {
-          const sampling = getDefaultPromptSampling(type);
-          return {
-            name: getDefaultPromptConfigName(type),
-            type,
-            prompt: getDefaultPromptTemplate(type),
-            userPrompt: getDefaultPromptTemplate(type) || null,
-            systemPrompt: resolveSystemPromptByType(type, fileConfig),
-            templateJson: type === PromptConfigType.daily_report ? DEFAULT_DAILY_REPORT_TEMPLATE_JSON : null,
-            temperature: sampling.temperature,
-            maxTokens: sampling.maxTokens,
-            topP: sampling.topP,
-            modelApiConfigId: null,
-            isEnabled: type !== PromptConfigType.daily_report_review,
-            isDefault: true,
-          };
-        }),
-      });
-    }
-
-    // Backfill any missing prompt config types (e.g. added in a newer version)
-    const existingTypes = (
-      await tx.promptConfig.findMany({
-        where: { type: { in: ALL_PROMPT_TYPES as unknown as PromptConfigType[] } },
-        select: { type: true },
-      })
-    ).map((row) => row.type);
-    const missingTypes = ALL_PROMPT_TYPES.filter((type) => !existingTypes.includes(type));
-
-    for (const type of missingTypes) {
-      const sampling = getDefaultPromptSampling(type);
-      await tx.promptConfig.create({
-        data: {
+  if (missingTypes.length > 0) {
+    await tx.promptConfig.createMany({
+      data: missingTypes.map((type) => {
+        const sampling = getDefaultPromptSampling(type);
+        return {
           name: getDefaultPromptConfigName(type),
           type,
           prompt: getDefaultPromptTemplate(type),
@@ -820,37 +782,37 @@ async function ensureModelAndPromptConfigsSeeded(options: RuntimeConfigSeedOptio
           modelApiConfigId: null,
           isEnabled: type !== PromptConfigType.daily_report_review,
           isDefault: true,
-        },
-      });
-    }
+        };
+      }),
+    });
+  }
 
-    if (shouldSeedDefaultSources && fileConfig.rssSources.length > 0) {
-      await tx.source.createMany({
-        data: fileConfig.rssSources.map((source) => ({
-          name: source.name,
-          rssUrl: source.rssUrl,
-          siteUrl: source.siteUrl,
-          enabled: source.enabled,
-          aiParsingEnabled: source.aiParsingEnabled,
-          aggregationEnabled: source.aggregationEnabled ?? true,
-          aggregationDetectionEnabled: source.aggregationDetectionEnabled ?? false,
-        })),
-      });
-    }
+  if (shouldSeedDefaultSources && fileConfig.rssSources.length > 0) {
+    await tx.source.createMany({
+      data: fileConfig.rssSources.map((source) => ({
+        name: source.name,
+        rssUrl: source.rssUrl,
+        siteUrl: source.siteUrl,
+        enabled: source.enabled,
+        aiParsingEnabled: source.aiParsingEnabled,
+        aggregationEnabled: source.aggregationEnabled ?? true,
+        aggregationDetectionEnabled: source.aggregationDetectionEnabled ?? false,
+      })),
+    });
+  }
 
-    if (blacklistCount === 0 && fileConfig.blacklistKeywords.length > 0) {
-      await tx.blacklistKeyword.createMany({
-        data: fileConfig.blacklistKeywords
-          .map(normalizeKeyword)
-          .filter(Boolean)
-          .map((keyword) => ({ keyword })),
-      });
-    }
-  });
+  if (blacklistCount === 0 && fileConfig.blacklistKeywords.length > 0) {
+    await tx.blacklistKeyword.createMany({
+      data: fileConfig.blacklistKeywords
+        .map(normalizeKeyword)
+        .filter(Boolean)
+        .map((keyword) => ({ keyword })),
+    });
+  }
 }
 
-async function upgradeLegacyClusterSummaryTokenBudget() {
-  await prisma.promptConfig.updateMany({
+async function upgradeLegacyClusterSummaryTokenBudget(tx: Prisma.TransactionClient) {
+  await tx.promptConfig.updateMany({
     where: {
       type: PromptConfigType.cluster_summary,
       isDefault: true,
@@ -862,8 +824,8 @@ async function upgradeLegacyClusterSummaryTokenBudget() {
   });
 }
 
-async function upgradeLegacyItemUnderstandingPrompt() {
-  const configs = await prisma.promptConfig.findMany({
+async function upgradeLegacyItemUnderstandingPrompt(tx: Prisma.TransactionClient) {
+  const configs = await tx.promptConfig.findMany({
     where: {
       type: PromptConfigType.item_understanding,
       isDefault: true,
@@ -885,7 +847,7 @@ async function upgradeLegacyItemUnderstandingPrompt() {
 
     if (!isLegacyPrompt) continue;
 
-    await prisma.promptConfig.update({
+    await tx.promptConfig.update({
       where: { id: config.id },
       data: {
         systemPrompt: DEFAULT_ITEM_UNDERSTANDING_PROMPT,
@@ -894,12 +856,12 @@ async function upgradeLegacyItemUnderstandingPrompt() {
   }
 }
 
-async function upgradePreviousDefaultItemUnderstandingPrompt() {
+async function upgradePreviousDefaultItemUnderstandingPrompt(tx: Prisma.TransactionClient) {
   // Environments initialized before the wording change keep the previous
   // default text in prompt_configs. Upgrade only untouched default rows
   // (exact match), so administrator-edited prompts are never overwritten.
   // v4 之前存在 v3/v2 两种存量措辞，一并升级。
-  await prisma.promptConfig.updateMany({
+  await tx.promptConfig.updateMany({
     where: {
       type: PromptConfigType.item_understanding,
       isDefault: true,
@@ -938,8 +900,8 @@ function isLegacyClusterMergePrompt(systemPrompt: string | null) {
   );
 }
 
-async function upgradeLegacyClusterMergePrompt() {
-  const configs = await prisma.promptConfig.findMany({
+async function upgradeLegacyClusterMergePrompt(tx: Prisma.TransactionClient) {
+  const configs = await tx.promptConfig.findMany({
     where: {
       type: PromptConfigType.cluster_merge,
       isDefault: true,
@@ -952,15 +914,15 @@ async function upgradeLegacyClusterMergePrompt() {
       continue;
     }
 
-    await prisma.promptConfig.update({
+    await tx.promptConfig.update({
       where: { id: config.id },
       data: { systemPrompt: DEFAULT_CLUSTER_MERGE_PROMPT },
     });
   }
 }
 
-async function upgradePreviousDefaultDailyReportReviewPrompt() {
-  await prisma.promptConfig.updateMany({
+async function upgradePreviousDefaultDailyReportReviewPrompt(tx: Prisma.TransactionClient) {
+  await tx.promptConfig.updateMany({
     where: {
       type: PromptConfigType.daily_report_review,
       isDefault: true,
@@ -974,7 +936,7 @@ async function upgradePreviousDefaultDailyReportReviewPrompt() {
   });
 }
 
-async function upgradeLegacyDailyReportPrompt(fileConfig: RuntimeConfig) {
+async function upgradeLegacyDailyReportPrompt(tx: Prisma.TransactionClient, fileConfig: RuntimeConfig) {
   const hasMigrationAudit = (
     auditJson: string | null,
     expected: { from: string; mode: string },
@@ -988,7 +950,7 @@ async function upgradeLegacyDailyReportPrompt(fileConfig: RuntimeConfig) {
     }
   };
 
-  const defaultDailyReportPrompts = await prisma.promptConfig.findMany({
+  const defaultDailyReportPrompts = await tx.promptConfig.findMany({
     where: {
       type: PromptConfigType.daily_report,
       isDefault: true,
@@ -1024,7 +986,7 @@ async function upgradeLegacyDailyReportPrompt(fileConfig: RuntimeConfig) {
       const normalizedJson = stringifyDailyReportTemplate(normalizedTemplate);
       if (normalizedJson !== config.templateJson) {
         try {
-          await prisma.promptConfig.update({
+          await tx.promptConfig.update({
             where: { id: config.id },
             data: {
               templateJson: normalizedJson,
@@ -1044,7 +1006,7 @@ async function upgradeLegacyDailyReportPrompt(fileConfig: RuntimeConfig) {
       }
     } else if (migrationStatus === "official_default_legacy") {
       try {
-        await prisma.promptConfig.update({
+        await tx.promptConfig.update({
           where: { id: config.id },
           data: {
             systemPrompt: resolveSystemPromptByType(PromptConfigType.daily_report, fileConfig),
@@ -1066,7 +1028,7 @@ async function upgradeLegacyDailyReportPrompt(fileConfig: RuntimeConfig) {
         from: "legacy-opening-sections-closing",
         mode: "admin_required",
       })) continue;
-      await prisma.promptConfig.update({
+      await tx.promptConfig.update({
         where: { id: config.id },
         data: {
           templateMigrationAuditJson: JSON.stringify({
@@ -1082,7 +1044,7 @@ async function upgradeLegacyDailyReportPrompt(fileConfig: RuntimeConfig) {
         from: "unknown",
         mode: "invalid_requires_admin",
       })) continue;
-      await prisma.promptConfig.update({
+      await tx.promptConfig.update({
         where: { id: config.id },
         data: {
           templateMigrationAuditJson: JSON.stringify({
@@ -1096,7 +1058,7 @@ async function upgradeLegacyDailyReportPrompt(fileConfig: RuntimeConfig) {
     }
   }
 
-  await prisma.promptConfig.updateMany({
+  await tx.promptConfig.updateMany({
     where: {
       type: PromptConfigType.daily_report,
       isDefault: true,
@@ -1119,7 +1081,7 @@ async function upgradeLegacyDailyReportPrompt(fileConfig: RuntimeConfig) {
 }
 
 export async function ensureRuntimeConfigSeeded(options: RuntimeConfigSeedOptions = {}) {
-  await ensureModelAndPromptConfigsSeeded(options);
+  await prisma.$transaction((tx) => ensureModelAndPromptConfigsSeeded(tx, options));
   // 事件类型注册表与运行时配置同批播种：空表时用引导配置或内置默认。
   await ensureEventTypesRegistrySeeded();
 }

@@ -47,9 +47,10 @@ export type IngestionMetrics = {
 /** Build an array of ISO date strings (YYYY-MM-DD) for the last `days` days, oldest first. */
 function generateDateRange(days: number): string[] {
   const dates: string[] = [];
+  const today = new Date();
   for (let i = days - 1; i >= 0; i--) {
-    const d = new Date();
-    d.setDate(d.getDate() - i);
+    const d = new Date(today);
+    d.setUTCDate(d.getUTCDate() - i);
     dates.push(d.toISOString().slice(0, 10));
   }
   return dates;
@@ -114,11 +115,12 @@ const QUALITY_BUCKETS = buildQualityBuckets();
 // ---------------------------------------------------------------------------
 
 export async function getIngestionMetrics(days = 30): Promise<IngestionMetrics> {
+  const dates = generateDateRange(days);
   const [dailyArticleStats, dailyAiUsageStats, dailySourceHealthStats, qualityScoreDistribution] =
     await Promise.all([
-      getDailyArticleStats(days),
-      getDailyAiUsageStats(days),
-      getDailySourceHealthStats(days),
+      getDailyArticleStats(dates),
+      getDailyAiUsageStats(dates),
+      getDailySourceHealthStats(dates),
       getQualityScoreDistribution(),
     ]);
 
@@ -134,26 +136,13 @@ export async function getIngestionMetrics(days = 30): Promise<IngestionMetrics> 
 // Daily article count
 // ---------------------------------------------------------------------------
 
-async function getDailyArticleStats(days: number): Promise<DailyArticleStat[]> {
-  const cutoff = new Date();
-  cutoff.setDate(cutoff.getDate() - days);
-
-  const rows = await prisma.item.findMany({
-    where: { createdAt: { gte: cutoff } },
-    select: { createdAt: true },
-    orderBy: { createdAt: "asc" },
-  });
-
-  const dateMap = new Map<string, number>();
-  for (const row of rows) {
-    const date = row.createdAt.toISOString().slice(0, 10);
-    dateMap.set(date, (dateMap.get(date) ?? 0) + 1);
-  }
-
-  return generateDateRange(days).map((date) => ({
-    date,
-    count: dateMap.get(date) ?? 0,
-  }));
+async function getDailyArticleStats(dates: string[]): Promise<DailyArticleStat[]> {
+  if (!dates.length) return [];
+  const rows = await prisma.$queryRaw<{ date: string; count: bigint }[]>`
+    SELECT date(createdAt / 1000, 'unixepoch') AS date, COUNT(*) AS count
+    FROM items WHERE createdAt >= ${Date.parse(dates[0])} GROUP BY 1`;
+  const counts = new Map(rows.map((row) => [row.date, Number(row.count)]));
+  return dates.map((date) => ({ date, count: counts.get(date) ?? 0 }));
 }
 
 // ---------------------------------------------------------------------------
@@ -170,63 +159,48 @@ const AI_USAGE_TASK_KINDS = [
   "item_reparse_aggregations",
 ] as const;
 
-async function getDailyAiUsageStats(days: number): Promise<DailyAiUsageStat[]> {
-  const cutoff = new Date();
-  cutoff.setDate(cutoff.getDate() - days);
-
-  const rows = await prisma.backgroundTaskRun.findMany({
-    where: {
-      kind: { in: [...AI_USAGE_TASK_KINDS] },
-      // Include any non-queued task so partial runs and failed runs after the
-      // first AI call still surface in the trend (queued runs have no calls).
-      status: { in: ["running", "succeeded", "partial", "failed", "cancelled"] },
-      createdAt: { gte: cutoff },
-    },
-    select: {
-      createdAt: true,
-      aiCallCountActual: true,
-      aiCallBreakdownJson: true,
-    },
-    orderBy: { createdAt: "asc" },
-  });
-
-  const dateMap = new Map<string, { total: number } & AiBreakdown>();
-
-  for (const row of rows) {
-    const date = row.createdAt.toISOString().slice(0, 10);
-    const entry = dateMap.get(date) ?? {
-      total: 0,
-      itemUnderstandings: 0,
-      clusterMatches: 0,
-      clusterMerges: 0,
-      clusterSummaries: 0,
-      dailyReports: 0,
-    };
-
-    entry.total += row.aiCallCountActual;
-
-    const breakdown = parseAiBreakdown(row.aiCallBreakdownJson);
-    entry.itemUnderstandings += breakdown.itemUnderstandings;
-    entry.clusterMatches += breakdown.clusterMatches;
-    entry.clusterMerges += breakdown.clusterMerges;
-    entry.clusterSummaries += breakdown.clusterSummaries;
-    entry.dailyReports += breakdown.dailyReports;
-
-    dateMap.set(date, entry);
+async function getDailyAiUsageStats(dates: string[]): Promise<DailyAiUsageStat[]> {
+  if (!dates.length) return [];
+  const filter = Prisma.sql`kind IN (${Prisma.join([...AI_USAGE_TASK_KINDS])})
+    AND status IN ('running','succeeded','partial','failed','cancelled')
+    AND createdAt >= ${Date.parse(dates[0])}`;
+  const totals = await prisma.$queryRaw<{ date: string; total: bigint }[]>`
+    SELECT date(createdAt / 1000, 'unixepoch') AS date, SUM(aiCallCountActual) AS total
+    FROM background_task_runs WHERE ${filter} GROUP BY 1`;
+  const usage = new Map(dates.map((date) => [date, { date, totalCalls: 0, ...parseAiBreakdown(null) }]));
+  for (const row of totals) {
+    const entry = usage.get(row.date);
+    if (entry) entry.totalCalls = Number(row.total);
   }
 
-  return generateDateRange(days).map((date) => {
-    const entry = dateMap.get(date);
-    return {
-      date,
-      totalCalls: entry?.total ?? 0,
-      itemUnderstandings: entry?.itemUnderstandings ?? 0,
-      clusterMatches: entry?.clusterMatches ?? 0,
-      clusterMerges: entry?.clusterMerges ?? 0,
-      clusterSummaries: entry?.clusterSummaries ?? 0,
-      dailyReports: entry?.dailyReports ?? 0,
-    };
-  });
+  // Preserve the shared lenient parser, including mixed arrays and invalid JSON.
+  const batchSize = 256;
+  let cursor = Prisma.empty;
+  for (;;) {
+    const rows = await prisma.$queryRaw<{
+      seq: bigint; kind: string; status: string; createdMs: bigint; date: string; breakdown: string;
+    }[]>`
+      SELECT rowid AS seq, kind, status, CAST(createdAt AS INTEGER) AS createdMs,
+        date(createdAt / 1000, 'unixepoch') AS date, aiCallBreakdownJson AS breakdown
+      FROM background_task_runs WHERE ${filter} AND aiCallBreakdownJson IS NOT NULL
+        ${cursor} ORDER BY kind, status, createdAt, rowid LIMIT ${batchSize}`;
+    for (const row of rows) {
+      const entry = usage.get(row.date);
+      if (!entry) continue;
+      const breakdown = parseAiBreakdown(row.breakdown);
+      entry.itemUnderstandings += breakdown.itemUnderstandings;
+      entry.clusterMatches += breakdown.clusterMatches;
+      entry.clusterMerges += breakdown.clusterMerges;
+      entry.clusterSummaries += breakdown.clusterSummaries;
+      entry.dailyReports += breakdown.dailyReports;
+    }
+    if (rows.length < batchSize) break;
+    // SQLite includes rowid as the last key of the kind/status/createdAt index.
+    const last = rows[rows.length - 1];
+    cursor = Prisma.sql`AND (kind, status, createdAt, rowid) >
+      (${last.kind}, ${last.status}, ${last.createdMs}, ${last.seq})`;
+  }
+  return [...usage.values()];
 }
 
 // ---------------------------------------------------------------------------
@@ -237,65 +211,41 @@ async function getDailyAiUsageStats(days: number): Promise<DailyAiUsageStat[]> {
 // source_health_logs.  This avoids needing a periodic snapshot table.
 // ---------------------------------------------------------------------------
 
-async function getDailySourceHealthStats(days: number): Promise<DailySourceHealthStat[]> {
-  const cutoff = new Date();
-  cutoff.setDate(cutoff.getDate() - days);
-
+async function getDailySourceHealthStats(dates: string[]): Promise<DailySourceHealthStat[]> {
+  if (!dates.length) return [];
   const sources = await prisma.source.findMany({
     where: { enabled: true },
     select: { id: true, healthStatus: true },
   });
+  const logs = await prisma.$queryRaw<{ sourceId: string; date: string; fromStatus: string }[]>`
+    SELECT sourceId, date, fromStatus FROM (
+      SELECT l.sourceId, date(l.changedAt / 1000, 'unixepoch') AS date, l.fromStatus,
+        ROW_NUMBER() OVER (PARTITION BY l.sourceId, date(l.changedAt / 1000, 'unixepoch')
+          ORDER BY l.changedAt, l.id) AS position
+      FROM source_health_logs l JOIN sources s ON s.id = l.sourceId AND s.enabled = 1
+      WHERE l.changedAt >= ${Date.parse(dates[0])}
+    ) WHERE position = 1 ORDER BY date DESC`;
 
-  // Current (end-of-today) state for every enabled source
-  const currentState = new Map<string, string>();
-  for (const s of sources) {
-    currentState.set(s.id, s.healthStatus);
+  const counts = { healthy: 0, failed: 0, unknown: 0 };
+  const state = new Map<string, keyof typeof counts>();
+  function setStatus(id: string, status: string) {
+    const previous = state.get(id);
+    if (previous) counts[previous]--;
+    const next = status === "healthy" || status === "failed" ? status : "unknown";
+    counts[next]++;
+    state.set(id, next);
   }
-
-  // All health changes within the window, oldest first
-  const logs = await prisma.sourceHealthLog.findMany({
-    where: { changedAt: { gte: cutoff } },
-    orderBy: { changedAt: "asc" },
-  });
-
-  // Group changes by date so we can undo a day's worth at a time
-  const logsByDate = new Map<string, Array<{ sourceId: string; fromStatus: string }>>();
-  for (const log of logs) {
-    const date = log.changedAt.toISOString().slice(0, 10);
-    const entries = logsByDate.get(date) ?? [];
-    entries.push({ sourceId: log.sourceId, fromStatus: log.fromStatus });
-    logsByDate.set(date, entries);
-  }
-
-  const dates = generateDateRange(days);
-
-  // Walk backwards from today: snapshot the current state, then undo that
-  // day's changes to arrive at the previous day's end-of-day state.
-  const workingState = new Map(currentState);
-  const dailyState = new Map<string, Map<string, string>>();
-
-  for (let i = dates.length - 1; i >= 0; i--) {
-    const dateKey = dates[i];
-    dailyState.set(dateKey, new Map(workingState));
-
-    const dayLogs = logsByDate.get(dateKey) ?? [];
-    for (const entry of dayLogs) {
-      workingState.set(entry.sourceId, entry.fromStatus);
+  for (const source of sources) setStatus(source.id, source.healthStatus);
+  const result: DailySourceHealthStat[] = [];
+  let index = 0;
+  for (const date of [...dates].reverse()) {
+    result.push({ date, ...counts });
+    while (logs[index]?.date === date) {
+      const log = logs[index++];
+      if (state.has(log.sourceId)) setStatus(log.sourceId, log.fromStatus);
     }
   }
-
-  return dates.map((date) => {
-    const state = dailyState.get(date)!;
-    let healthy = 0;
-    let failed = 0;
-    let unknown = 0;
-    for (const status of state.values()) {
-      if (status === "healthy") healthy++;
-      else if (status === "failed") failed++;
-      else unknown++;
-    }
-    return { date, healthy, failed, unknown };
-  });
+  return result.reverse();
 }
 
 // ---------------------------------------------------------------------------

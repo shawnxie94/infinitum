@@ -13,8 +13,6 @@ import {
 import { normalizeText } from "@/lib/utils/text";
 
 export async function listModelApiConfigs() {
-  await ensureRuntimeConfigSeeded({ migrateDailyReportTemplates: false });
-
   const configs = await prisma.modelApiConfig.findMany({
     orderBy: [{ isDefault: "desc" }, { createdAt: "desc" }],
   });
@@ -23,8 +21,6 @@ export async function listModelApiConfigs() {
 }
 
 export async function getModelApiConfig(id: string) {
-  await ensureRuntimeConfigSeeded({ migrateDailyReportTemplates: false });
-
   const config = await prisma.modelApiConfig.findUnique({
     where: { id },
   });
@@ -426,8 +422,6 @@ async function testEmbeddingModelApiConfig(config: {
 }
 
 export async function getModelApiConfigSecret(id: string) {
-  await ensureRuntimeConfigSeeded({ migrateDailyReportTemplates: false });
-
   const config = await prisma.modelApiConfig.findUnique({
     where: { id },
     select: { apiKey: true },

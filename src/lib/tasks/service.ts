@@ -877,8 +877,8 @@ export async function getBackgroundTaskMonitorSnapshot(
     includeDetails?: boolean;
   },
 ): Promise<BackgroundTaskMonitorSnapshot> {
-  const schedule = await ensureDefaultIngestionSchedule();
-  await ensureDefaultDailyReportSchedule();
+  const schedule = await prisma.taskSchedule.findUnique({ where: { key: DEFAULT_INGESTION_SCHEDULE_KEY } });
+  if (!schedule) throw Object.assign(new Error("采集计划尚未初始化"), { status: 503 });
   const page = opts?.page ?? 1;
   const pageSize = opts?.pageSize ?? 20;
   const skip = (page - 1) * pageSize;

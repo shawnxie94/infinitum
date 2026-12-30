@@ -1,8 +1,9 @@
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import type {
   SourceInactivityBucketKey,
   SourceMonitorEntry,
-  SourceMonitorGroupOption,
+  SourceMonitorPagination,
   SourceMonitorSnapshot,
 } from "@/lib/source-monitor/types";
 
@@ -23,10 +24,6 @@ const INACTIVITY_BUCKETS: Array<{
   { key: "year", label: "1年", minDays: 365, maxDays: null },
 ];
 
-function toIsoString(value: Date | null | undefined) {
-  return value?.toISOString() ?? null;
-}
-
 export function getInactiveDays(lastItemCreatedAt: Date | null | undefined, now: Date) {
   if (!lastItemCreatedAt) {
     return null;
@@ -41,22 +38,6 @@ export function normalizeSourceHealthStatus(value: string) {
   }
 
   return "unknown";
-}
-
-function sortByOldestUpdateFirst(left: SourceMonitorEntry, right: SourceMonitorEntry) {
-  if (!left.lastItemCreatedAt && !right.lastItemCreatedAt) {
-    return left.name.localeCompare(right.name, "zh-CN");
-  }
-
-  if (!left.lastItemCreatedAt) {
-    return -1;
-  }
-
-  if (!right.lastItemCreatedAt) {
-    return 1;
-  }
-
-  return left.lastItemCreatedAt.localeCompare(right.lastItemCreatedAt);
 }
 
 export function sourceAttentionCodes(source: Pick<SourceMonitorEntry, "healthStatus" | "itemCount" | "inactiveDays">) {
@@ -79,28 +60,6 @@ function getAttentionReasons(source: SourceMonitorEntry) {
   });
 }
 
-function getAttentionRank(source: SourceMonitorEntry) {
-  if (source.healthStatus === "failed") return 0;
-  if (source.healthStatus === "unknown") return 1;
-  if (source.itemCount === 0) return 2;
-  if (source.inactiveDays !== null && source.inactiveDays >= STALE_ATTENTION_DAYS) return 3;
-  return 4;
-}
-
-function isSourceInInactivityBucket(
-  source: SourceMonitorEntry,
-  bucket: (typeof INACTIVITY_BUCKETS)[number],
-) {
-  if (source.inactiveDays === null) {
-    return bucket.maxDays === null;
-  }
-
-  return (
-    source.inactiveDays >= bucket.minDays &&
-    (bucket.maxDays === null || source.inactiveDays < bucket.maxDays)
-  );
-}
-
 export type SourceMonitorFilter = {
   healthStatus?: string;
   inactivity?: string;
@@ -112,30 +71,9 @@ export type SourceMonitorQuery = SourceMonitorFilter & {
   pageSize?: number;
 };
 
-function applyFilters(entries: SourceMonitorEntry[], filter: SourceMonitorFilter) {
-  return entries.filter((source) => {
-    if (filter.healthStatus && filter.healthStatus !== "all" && source.healthStatus !== filter.healthStatus) {
-      return false;
-    }
-
-    if (filter.groupName && filter.groupName !== "all" && (source.groupName ?? "未分组") !== filter.groupName) {
-      return false;
-    }
-
-    if (filter.inactivity && filter.inactivity !== "all") {
-      const bucket = INACTIVITY_BUCKETS.find((b) => b.key === filter.inactivity);
-      if (bucket && !isSourceInInactivityBucket(source, bucket)) {
-        return false;
-      }
-    }
-
-    return true;
-  });
-}
-
 function normalizePage(value: number | undefined) {
   return Number.isFinite(value) && value != null && value > 0
-    ? Math.floor(value)
+    ? Math.max(1, Math.floor(value))
     : 1;
 }
 
@@ -147,136 +85,139 @@ function normalizePageSize(value: number | undefined) {
   return Math.min(100, Math.max(1, Math.floor(value)));
 }
 
-function buildGroupOptions(entries: SourceMonitorEntry[]): SourceMonitorGroupOption[] {
-  const countByGroupName = new Map<string, number>();
+// Materialize narrow keys only. The correlated probes use items(sourceId, createdAt).
+function sourceState(now: Date) {
+  return Prisma.sql`WITH latest AS MATERIALIZED (
+    SELECT s.id, s.name, g.name AS groupName,
+      CASE WHEN s.healthStatus IN ('healthy','failed') THEN s.healthStatus ELSE 'unknown' END AS health,
+      CASE WHEN NOT EXISTS (SELECT 1 FROM items WHERE sourceId = s.id) THEN NULL
+        ELSE (SELECT CAST(createdAt AS INTEGER) FROM items WHERE sourceId = s.id ORDER BY createdAt DESC LIMIT 1)
+      END AS lastMs
+    FROM sources s LEFT JOIN source_groups g ON g.id = s.groupId WHERE s.enabled = 1
+  ), aged AS (
+    SELECT *, CASE WHEN lastMs IS NULL THEN -1
+      ELSE MAX(0, CAST((${now.getTime()} - lastMs) / ${DAY_MS} AS INTEGER)) END AS days
+    FROM latest
+  ), state AS (
+    SELECT *, CASE WHEN health = 'failed' THEN 0 WHEN health = 'unknown' THEN 1
+      WHEN days = -1 THEN 2 WHEN days >= ${STALE_ATTENTION_DAYS} THEN 3 ELSE 4 END AS priority
+    FROM aged
+  )`;
+}
 
-  for (const source of entries) {
-    const groupName = source.groupName ?? "未分组";
-    countByGroupName.set(groupName, (countByGroupName.get(groupName) ?? 0) + 1);
-  }
+function bucketCondition(bucket: typeof INACTIVITY_BUCKETS[number]) {
+  return bucket.maxDays === null
+    ? Prisma.sql`(days = -1 OR days >= ${bucket.minDays})`
+    : Prisma.sql`(days >= ${bucket.minDays} AND days < ${bucket.maxDays})`;
+}
 
-  return [
-    {
-      value: "all",
-      label: "全部",
-      count: entries.length,
-    },
-    ...Array.from(countByGroupName.entries())
-      .sort(([left], [right]) => left.localeCompare(right, "zh-CN"))
-      .map(([groupName, count]) => ({
-        value: groupName,
-        label: groupName,
-        count,
-      })),
-  ];
+function filterCondition(opts: SourceMonitorFilter) {
+  const conditions = [Prisma.sql`1`];
+  if (opts.healthStatus && opts.healthStatus !== "all") conditions.push(Prisma.sql`health = ${opts.healthStatus}`);
+  if (opts.groupName && opts.groupName !== "all") conditions.push(Prisma.sql`COALESCE(groupName, '未分组') = ${opts.groupName}`);
+  const bucket = INACTIVITY_BUCKETS.find(({ key }) => key === opts.inactivity);
+  if (bucket) conditions.push(bucketCondition(bucket));
+  return Prisma.join(conditions, " AND ");
+}
+
+function paginate(totalItems: number, opts: SourceMonitorQuery): SourceMonitorPagination {
+  const pageSize = normalizePageSize(opts.pageSize);
+  const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
+  return { totalItems, totalPages, pageSize, page: Math.min(normalizePage(opts.page), totalPages) };
+}
+
+type PageRow = Pick<SourceMonitorEntry, "id" | "name" | "groupName" | "rssUrl" | "siteUrl" | "healthMessage"> & {
+  health: string;
+  healthCheckedAt: Date | null;
+  lastFetchedAt: Date | null;
+  lastMs: bigint | null;
+  itemCount: bigint;
+};
+
+async function readPage(now: Date, condition: Prisma.Sql, pagination: SourceMonitorPagination, attention = false) {
+  const { pageSize, page } = pagination;
+  const order = attention ? Prisma.sql`p.priority, p.days DESC, p.name, p.id` : Prisma.sql`p.lastMs, p.name, p.id`;
+  const rows = await prisma.$queryRaw<PageRow[]>(Prisma.sql`
+    ${sourceState(now)}, selected AS MATERIALIZED (
+      SELECT * FROM state p
+      WHERE ${condition} ORDER BY ${order} LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}
+    )
+    SELECT p.id, p.name, p.groupName, p.health, p.lastMs, s.rssUrl, s.siteUrl,
+      s.healthMessage, s.healthCheckedAt, s.lastFetchedAt,
+      (SELECT COUNT(*) FROM items WHERE sourceId = p.id) AS itemCount
+    FROM selected p JOIN sources s ON s.id = p.id ORDER BY ${order}`);
+  return rows.map(({ lastMs, health, ...row }) => {
+    const latest = lastMs === null ? null : new Date(Number(lastMs));
+    const entry: SourceMonitorEntry = {
+      ...row,
+      healthStatus: normalizeSourceHealthStatus(health),
+      healthCheckedAt: row.healthCheckedAt?.toISOString() ?? null,
+      lastFetchedAt: row.lastFetchedAt?.toISOString() ?? null,
+      lastItemCreatedAt: latest?.toISOString() ?? null,
+      inactiveDays: getInactiveDays(latest, now),
+      itemCount: Number(row.itemCount),
+    };
+    return { ...entry, attentionReasons: getAttentionReasons(entry) };
+  });
+}
+
+const attentionCondition = Prisma.sql`priority < 4`;
+
+export async function getAttentionPage(now: Date, opts: SourceMonitorQuery) {
+  const [counts] = await prisma.$queryRaw<{ total: bigint; failed: bigint; unknown: bigint }[]>`
+    ${sourceState(now)}
+    SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE priority = 0) AS failed,
+      COUNT(*) FILTER (WHERE priority = 1) AS unknown FROM state WHERE ${attentionCondition}`;
+  const pagination = paginate(Number(counts.total), opts);
+  return {
+    pagination,
+    failedCount: Number(counts.failed),
+    unknownCount: Number(counts.unknown),
+    sources: counts.total ? await readPage(now, attentionCondition, pagination, true) : [],
+  };
 }
 
 export async function getSourceMonitorSnapshot(
   now = new Date(),
-  opts?: SourceMonitorQuery,
+  opts: SourceMonitorQuery = {},
 ): Promise<SourceMonitorSnapshot> {
-  // NOTE: All enabled sources are loaded for health/inactivity statistics.
-  // If source count grows beyond ~500, consider pushing health counts to
-  // prisma.source.groupBy({ by: ["healthStatus"] }) and computing inactivity
-  // buckets from a batched last-item-created-at query.
-  const [sources, latestItemsBySource] = await Promise.all([
-    prisma.source.findMany({
-      where: { enabled: true },
-      include: { group: true },
-      orderBy: [{ name: "asc" }],
-    }),
-    prisma.item.groupBy({
-      by: ["sourceId"],
-      _max: {
-        createdAt: true,
-      },
-      _count: {
-        id: true,
-      },
-    }),
-  ]);
-  const latestItemCreatedAtBySourceId = new Map(
-    latestItemsBySource.map((entry) => [entry.sourceId, entry._max.createdAt]),
-  );
-  const itemCountBySourceId = new Map(
-    latestItemsBySource.map((entry) => [entry.sourceId, entry._count.id]),
-  );
-  const entries = sources
-    .map((source): SourceMonitorEntry => {
-      const lastItemCreatedAt = latestItemCreatedAtBySourceId.get(source.id) ?? null;
-
-      const entry: SourceMonitorEntry = {
-        id: source.id,
-        name: source.name,
-        rssUrl: source.rssUrl,
-        siteUrl: source.siteUrl,
-        groupName: source.group?.name ?? null,
-        healthStatus: normalizeSourceHealthStatus(source.healthStatus),
-        healthMessage: source.healthMessage,
-        healthCheckedAt: toIsoString(source.healthCheckedAt),
-        lastFetchedAt: toIsoString(source.lastFetchedAt),
-        lastItemCreatedAt: toIsoString(lastItemCreatedAt),
-        inactiveDays: getInactiveDays(lastItemCreatedAt, now),
-        itemCount: itemCountBySourceId.get(source.id) ?? 0,
-      };
-
-      return {
-        ...entry,
-        attentionReasons: getAttentionReasons(entry),
-      };
-    })
-    .sort(sortByOldestUpdateFirst);
-
-  const healthyCount = entries.filter((source) => source.healthStatus === "healthy").length;
-  const failedCount = entries.filter((source) => source.healthStatus === "failed").length;
-  const unknownCount = entries.filter((source) => source.healthStatus === "unknown").length;
-
-  const filteredEntries = opts ? applyFilters(entries, opts) : entries;
-  const attentionSources = entries
-    .filter((source) => (source.attentionReasons?.length ?? 0) > 0)
-    .sort((left, right) => {
-      const rankDiff = getAttentionRank(left) - getAttentionRank(right);
-      if (rankDiff !== 0) return rankDiff;
-      if ((right.inactiveDays ?? -1) !== (left.inactiveDays ?? -1)) {
-        return (right.inactiveDays ?? -1) - (left.inactiveDays ?? -1);
-      }
-      return left.name.localeCompare(right.name, "zh-CN");
-    });
-  const pageSize = normalizePageSize(opts?.pageSize);
-  const totalItems = filteredEntries.length;
-  const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
-  const page = Math.min(normalizePage(opts?.page), totalPages);
-  const pagedEntries = filteredEntries.slice((page - 1) * pageSize, page * pageSize);
-
+  const condition = filterCondition(opts);
+  const bucketCounts = INACTIVITY_BUCKETS.map((bucket) =>
+    Prisma.sql`COUNT(*) FILTER (WHERE ${bucketCondition(bucket)}) AS ${Prisma.raw(bucket.key)}`);
+  const [counts] = await prisma.$queryRaw<Record<string, bigint>[]>`
+    ${sourceState(now)}
+    SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE ${condition}) AS filtered,
+      COUNT(*) FILTER (WHERE health = 'healthy') AS healthy,
+      COUNT(*) FILTER (WHERE health = 'failed') AS failed,
+      COUNT(*) FILTER (WHERE health = 'unknown') AS unknown,
+      COUNT(*) FILTER (WHERE ${attentionCondition}) AS attention,
+      ${Prisma.join(bucketCounts)} FROM state`;
+  const pagination = paginate(Number(counts.filtered), opts);
+  const groups = await prisma.$queryRaw<{ label: string; count: bigint }[]>`
+    SELECT COALESCE(g.name, '未分组') AS label, COUNT(*) AS count
+    FROM sources s LEFT JOIN source_groups g ON g.id = s.groupId WHERE s.enabled = 1 GROUP BY label`;
   return {
     generatedAt: now.toISOString(),
-    totalEnabledSourceCount: entries.length,
-    filteredSourceCount: totalItems,
-    pagination: {
-      page,
-      pageSize,
-      totalItems,
-      totalPages,
-    },
-    sources: pagedEntries,
+    totalEnabledSourceCount: Number(counts.total),
+    filteredSourceCount: pagination.totalItems,
+    pagination,
+    sources: counts.filtered ? await readPage(now, condition, pagination) : [],
     health: {
-      healthyCount,
-      failedCount,
-      unknownCount,
-      attentionSources,
+      healthyCount: Number(counts.healthy),
+      failedCount: Number(counts.failed),
+      unknownCount: Number(counts.unknown),
+      attentionTotal: Number(counts.attention),
+      attentionSources: [],
     },
-    inactivityBuckets: INACTIVITY_BUCKETS.map((bucket) => {
-      const cutoff = new Date(now.getTime() - bucket.minDays * DAY_MS);
-      const bucketSources = entries.filter((source) => isSourceInInactivityBucket(source, bucket));
-
-      return {
-        key: bucket.key,
-        label: bucket.label,
-        days: bucket.minDays,
-        cutoff: cutoff.toISOString(),
-        count: bucketSources.length,
-      };
-    }),
-    groups: buildGroupOptions(entries),
+    inactivityBuckets: INACTIVITY_BUCKETS.map(({ key, label, minDays }) => ({
+      key, label, days: minDays,
+      cutoff: new Date(now.getTime() - minDays * DAY_MS).toISOString(),
+      count: Number(counts[key]),
+    })),
+    groups: [
+      { value: "all", label: "全部", count: Number(counts.total) },
+      ...groups.sort((a, b) => a.label.localeCompare(b.label, "zh-CN"))
+        .map(({ label, count }) => ({ value: label, label, count: Number(count) })),
+    ],
   };
 }

@@ -48,6 +48,10 @@ import {
   updateContentExtractionConfig,
 } from "@/lib/settings/service";
 
+import { initializeRuntime, readAdminSettings } from "@/lib/settings/runtime-service";
+import { getModelApiConfig, getModelApiConfigSecret, listModelApiConfigs } from "@/lib/settings/model-api-service";
+import { getPromptConfig, listPromptConfigs } from "@/lib/settings/prompt-config-service";
+
 describe("admin settings service", () => {
   beforeEach(async () => {
     await prisma.item.deleteMany();
@@ -60,6 +64,30 @@ describe("admin settings service", () => {
     await prisma.blacklistKeyword.deleteMany();
     await prisma.contentExtractionConfig.deleteMany();
     await prisma.eventBriefingConfig.deleteMany();
+  });
+
+  it("keeps cold reads unseeded and serves settings and model details in query-only mode", async () => {
+    await expect(readAdminSettings()).rejects.toMatchObject({ status: 503 });
+    expect(await listModelApiConfigs()).toEqual([]);
+    expect(await listPromptConfigs()).toEqual([]);
+    expect(await prisma.taskSchedule.count()).toBe(0);
+    await Promise.all([initializeRuntime(), initializeRuntime()]);
+    expect(await prisma.taskSchedule.count()).toBe(3);
+    expect(await prisma.contentExtractionConfig.count()).toBe(1);
+    expect(await prisma.eventBriefingConfig.count()).toBe(1);
+    await prisma.$executeRawUnsafe("PRAGMA query_only = ON");
+    try {
+      const settings = await readAdminSettings();
+      const model = settings.modelApiConfigs[0];
+      const prompt = settings.promptConfigs[0];
+      expect((await getModelApiConfig(model.id)).id).toBe(model.id);
+      expect(typeof (await getModelApiConfigSecret(model.id)).apiKey).toBe("string");
+      expect((await getPromptConfig(prompt.id)).id).toBe(prompt.id);
+      expect(await listModelApiConfigs()).toHaveLength(1);
+      expect((await listPromptConfigs()).length).toBeGreaterThan(0);
+    } finally {
+      await prisma.$executeRawUnsafe("PRAGMA query_only = OFF");
+    }
   });
 
   it.each([

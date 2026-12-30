@@ -133,14 +133,12 @@ export async function getEventTypeRegistrySnapshot(): Promise<EventTypeRegistryS
     return cache.snapshot;
   }
 
-  await ensureEventTypesRegistrySeeded();
   const snapshot = toRegistrySnapshot(await loadRows());
   cache = { snapshot, loadedAt: Date.now() };
   return snapshot;
 }
 
 export async function listEventTypesForAdmin(): Promise<EventTypeDTO[]> {
-  await ensureEventTypesRegistrySeeded();
   return (await loadRows()).map(toDTO);
 }
 

@@ -11,6 +11,32 @@ describe("ingestion metrics service", () => {
     await prisma.source.deleteMany();
   });
 
+  it("uses UTC midnight and reverses multiple changes for enabled sources only", async () => {
+    const midnight = new Date();
+    midnight.setUTCHours(0, 0, 0, 0);
+    const before = new Date(midnight.getTime() - 1);
+    await prisma.source.createMany({ data: [true, false].map((enabled) => ({
+      id: `metrics-${enabled}`, enabled, name: "metrics", healthStatus: "healthy",
+      rssUrl: `https://metrics.example/${enabled}`, siteUrl: "https://metrics.example",
+    })) });
+    await prisma.item.createMany({ data: [before, midnight].map((createdAt, i) => ({
+      sourceId: "metrics-true", originalUrl: `https://metrics.example/${i}`,
+      canonicalUrl: `https://metrics.example/${i}`, originalTitle: "UTC", urlHash: `utc-${i}`,
+      createdAt, publishedAt: before,
+    })) });
+    await prisma.sourceHealthLog.deleteMany();
+    await prisma.sourceHealthLog.createMany({ data: [
+      { id: "b", sourceId: "metrics-true", fromStatus: "failed", toStatus: "healthy" },
+      { id: "a", sourceId: "metrics-true", fromStatus: "unknown", toStatus: "failed" },
+      { id: "c", sourceId: "metrics-false", fromStatus: "failed", toStatus: "healthy" },
+    ].map((entry) => ({ ...entry, sourceName: "metrics", changedAt: midnight })) });
+    const result = await getIngestionMetrics(2);
+    expect(result.dailyArticleStats.map((row) => row.count)).toEqual([1, 1]);
+    expect(result.dailySourceHealthStats).toMatchObject([
+      { healthy: 0, failed: 0, unknown: 1 }, { healthy: 1, failed: 0, unknown: 0 },
+    ]);
+  });
+
   it("builds the quality distribution from composite feed scores", async () => {
     const source = await prisma.source.create({
       data: {
@@ -139,6 +165,17 @@ describe("ingestion metrics service - AI usage aggregation", () => {
       },
     });
   }
+
+  it("keeps independent totals across malformed JSON and a breakdown batch boundary", async () => {
+    await prisma.backgroundTaskRun.createMany({ data: Array.from({ length: 257 }, (_, i) => ({
+      kind: "ingestion" as const, triggerType: "scheduled" as const, status: "failed" as const,
+      label: "invalid JSON", aiCallCountActual: 3,
+      aiCallBreakdownJson: i === 0 ? "{" : '[null,{"key":"daily_report","actual":2}]',
+    })) });
+    expect((await getIngestionMetrics(1)).dailyAiUsageStats[0]).toMatchObject({
+      totalCalls: 771, dailyReports: 512,
+    });
+  });
 
   it("aggregates AI call counts across ingestion, item, cluster and daily report task kinds", async () => {
     const today = new Date();

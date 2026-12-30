@@ -32,8 +32,6 @@ async function getDefaultModelConfigSummary(reader: DefaultModelConfigReader = p
 }
 
 export async function listPromptConfigs() {
-  await ensureRuntimeConfigSeeded({ migrateDailyReportTemplates: false });
-
   const [configs, defaultModelConfig] = await Promise.all([
     prisma.promptConfig.findMany({
       include: {
@@ -52,8 +50,6 @@ export async function listPromptConfigs() {
 }
 
 export async function getPromptConfig(id: string) {
-  await ensureRuntimeConfigSeeded({ migrateDailyReportTemplates: false });
-
   const [config, defaultModelConfig] = await Promise.all([
     prisma.promptConfig.findUnique({
       where: { id },

@@ -64,25 +64,27 @@ export function validateContentExtractionConfigInput(input: SaveContentExtractio
 }
 
 export async function ensureContentExtractionConfig(): Promise<ContentExtractionConfig> {
-  const existing = await prisma.contentExtractionConfig.findFirst({
-    orderBy: { createdAt: "asc" },
-  });
+  return prisma.$transaction(async (tx) => {
+    const existing = await tx.contentExtractionConfig.findFirst({
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    });
 
-  if (existing) {
-    return existing;
-  }
+    if (existing) {
+      return existing;
+    }
 
-  return prisma.contentExtractionConfig.create({
-    data: {
-      jinaEnabled: CONTENT_EXTRACTION_DEFAULTS.jinaEnabled,
-      jinaBaseUrl: CONTENT_EXTRACTION_DEFAULTS.jinaBaseUrl,
-      jinaApiKey: CONTENT_EXTRACTION_DEFAULTS.jinaApiKey,
-      timeoutMs: CONTENT_EXTRACTION_DEFAULTS.timeoutMs,
-      concurrency: CONTENT_EXTRACTION_DEFAULTS.concurrency,
-      rpmLimit: CONTENT_EXTRACTION_DEFAULTS.rpmLimit,
-      maxPerRun: CONTENT_EXTRACTION_DEFAULTS.maxPerRun,
-      maxChars: CONTENT_EXTRACTION_DEFAULTS.maxChars,
-    },
+    return tx.contentExtractionConfig.create({
+      data: {
+        jinaEnabled: CONTENT_EXTRACTION_DEFAULTS.jinaEnabled,
+        jinaBaseUrl: CONTENT_EXTRACTION_DEFAULTS.jinaBaseUrl,
+        jinaApiKey: CONTENT_EXTRACTION_DEFAULTS.jinaApiKey,
+        timeoutMs: CONTENT_EXTRACTION_DEFAULTS.timeoutMs,
+        concurrency: CONTENT_EXTRACTION_DEFAULTS.concurrency,
+        rpmLimit: CONTENT_EXTRACTION_DEFAULTS.rpmLimit,
+        maxPerRun: CONTENT_EXTRACTION_DEFAULTS.maxPerRun,
+        maxChars: CONTENT_EXTRACTION_DEFAULTS.maxChars,
+      },
+    });
   });
 }
 

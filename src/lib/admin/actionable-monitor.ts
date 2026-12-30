@@ -1,7 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
-import { getSourceMonitorSnapshot } from "@/lib/source-monitor/service";
-import { listAdminEntitySuggestions } from "@/lib/entities/service";
+import { getAttentionPage } from "@/lib/source-monitor/service";
+import { activeEntitySuggestionWhere } from "@/lib/entities/service";
 import type { BackgroundTaskRunStatus } from "@/lib/tasks/types";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -126,18 +126,17 @@ export async function getActionableMonitorSnapshot(
     autoMergeableEntityCount,
     clusterReview,
     aggregationSplitCounts,
-    recentIssueTaskCount,
-    recentFailedTaskCount,
+    issueCounts,
     telemetryCandidates,
   ] = await Promise.all([
-    getSourceMonitorSnapshot(now, { page: 1, pageSize: 1 }),
+    getAttentionPage(now, { page: 1, pageSize: 3 }),
     prisma.item.count({
       where: {
         moderationStatus: "filtered",
         updatedAt: { gte: since },
       },
     }),
-    listAdminEntitySuggestions({ page: 1, pageSize: 1, sort: "confidence_desc" }),
+    prisma.entitySuggestionCandidate.count({ where: activeEntitySuggestionWhere }),
     prisma.entitySuggestionCandidate.count({
       where: priorityEntityWhere,
     }),
@@ -150,17 +149,10 @@ export async function getActionableMonitorSnapshot(
       },
       _count: { id: true },
     }),
-    prisma.backgroundTaskRun.count({
-      where: {
-        status: { in: [...issueTaskStatuses] },
-        startedAt: { gte: since },
-      },
-    }),
-    prisma.backgroundTaskRun.count({
-      where: {
-        status: "failed",
-        startedAt: { gte: since },
-      },
+    prisma.backgroundTaskRun.groupBy({
+      by: ["status"],
+      where: { status: { in: [...issueTaskStatuses] }, startedAt: { gte: since } },
+      _count: true,
     }),
     prisma.backgroundTaskRun.findMany({
       where: {
@@ -175,13 +167,15 @@ export async function getActionableMonitorSnapshot(
         aiCallCountEstimated: true,
         stageTimingsJson: true,
       },
-      orderBy: { startedAt: "desc" },
+      orderBy: [{ startedAt: "desc" }, { id: "desc" }],
       take: 100,
     }),
   ]);
 
-  const sourceAttentionCount = sourceSnapshot.health.attentionSources?.length ?? 0;
-  const sourceDetails = (sourceSnapshot.health.attentionSources ?? []).slice(0, 3).map((source) => {
+  const recentIssueTaskCount = issueCounts.reduce((sum, row) => sum + row._count, 0);
+  const recentFailedTaskCount = issueCounts.find((row) => row.status === "failed")?._count ?? 0;
+  const sourceAttentionCount = sourceSnapshot.pagination.totalItems;
+  const sourceDetails = sourceSnapshot.sources.map((source) => {
     const reasons = source.attentionReasons?.join("、") || "需要巡检";
     return `${source.name}：${reasons}`;
   });
@@ -191,7 +185,7 @@ export async function getActionableMonitorSnapshot(
     items.push({
       id: "sources",
       category: "source",
-      severity: sourceSnapshot.health.failedCount > 0 ? "critical" : "warning",
+      severity: sourceSnapshot.failedCount > 0 ? "critical" : "warning",
       title: "异常信息源",
       description: `${sourceAttentionCount} 个启用信息源当前需要处理，优先看抓取失败、未巡检和长期无新增。`,
       count: sourceAttentionCount,
@@ -215,7 +209,7 @@ export async function getActionableMonitorSnapshot(
     });
   }
 
-  if (entitySuggestions.totalCount > 0) {
+  if (entitySuggestions > 0) {
     items.push({
       id: "entities",
       category: "entity",
@@ -223,9 +217,9 @@ export async function getActionableMonitorSnapshot(
       title: "实体治理建议",
       description:
         autoMergeableEntityCount > 0
-          ? `当前有 ${entitySuggestions.totalCount} 条实体建议，其中 ${autoMergeableEntityCount} 条可优先合并。`
-          : `当前有 ${entitySuggestions.totalCount} 条实体建议等待复核。`,
-      count: entitySuggestions.totalCount,
+          ? `当前有 ${entitySuggestions} 条实体建议，其中 ${autoMergeableEntityCount} 条可优先合并。`
+          : `当前有 ${entitySuggestions} 条实体建议等待复核。`,
+      count: entitySuggestions,
       href: "/admin?tab=monitoring&section=content&view=entities&suggestions=open",
       actionLabel: "查看",
       details: [],

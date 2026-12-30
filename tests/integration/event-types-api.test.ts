@@ -65,6 +65,44 @@ afterEach(async () => {
 });
 
 describe("event types admin API", () => {
+  it("serves repeated admin GETs with SQLite writes and immediate transactions disabled", async () => {
+    const { initializeRuntime } = await import("@/lib/settings/runtime-service");
+    await initializeRuntime();
+    const routes = [
+      ["settings?includeSources=0", (await import("@/app/api/admin/settings/route")).GET],
+      ["settings", (await import("@/app/api/admin/settings/route")).GET],
+      ["monitor", (await import("@/app/api/admin/monitor/route")).GET],
+      ["monitor/action-items", (await import("@/app/api/admin/monitor/action-items/route")).GET],
+      ["monitor/sources", (await import("@/app/api/admin/monitor/sources/route")).GET],
+      ["monitor/sources?attentionOnly=1", (await import("@/app/api/admin/monitor/sources/route")).GET],
+      ["monitor/metrics", (await import("@/app/api/admin/monitor/metrics/route")).GET],
+      ["event-types", (await import("@/app/api/admin/event-types/route")).GET],
+    ] as const;
+    const sources = vi.spyOn(prisma.source, "findMany");
+    const items = vi.spyOn(prisma.item, "groupBy");
+    await prisma.$executeRawUnsafe("PRAGMA query_only = ON");
+    try {
+      expect(await prisma.$queryRawUnsafe("PRAGMA query_only")).toEqual([{ query_only: BigInt(1) }]);
+      for (let round = 0; round < 2; round++) {
+        for (const [path, get] of routes) {
+          sources.mockClear();
+          items.mockClear();
+          const response = await get(new Request(`http://localhost/api/admin/${path}`));
+          expect(response.status, path).toBe(200);
+          if (path === "settings?includeSources=0") {
+            expect((await response.json()).sources).toEqual([]);
+            expect(sources).not.toHaveBeenCalled();
+            expect(items).not.toHaveBeenCalled();
+          }
+        }
+      }
+    } finally {
+      await prisma.$executeRawUnsafe("PRAGMA query_only = OFF");
+      sources.mockRestore();
+      items.mockRestore();
+    }
+  });
+
   it("requires an admin session", async () => {
     const { listEventTypesRoute } = await routeModules();
     requireAdmin.mockRejectedValue(Object.assign(new Error("Unauthorized"), { status: 401 }));
@@ -75,6 +113,7 @@ describe("event types admin API", () => {
   });
 
   it("seeds the legacy ten defaults when the registry is empty", async () => {
+    await ensureEventTypesRegistrySeeded();
     const { listEventTypesRoute } = await routeModules();
     const response = await listEventTypesRoute();
     const { eventTypes } = (await response.json()) as { eventTypes: Array<{ key: string }> };
@@ -110,6 +149,7 @@ describe("event types admin API", () => {
   });
 
   it("protects the other type from disable and delete", async () => {
+    await ensureEventTypesRegistrySeeded();
     const { listEventTypesRoute, patchEventTypeRoute, deleteEventTypeRoute } = await routeModules();
     const list = await (await listEventTypesRoute()).json() as { eventTypes: Array<{ id: string; key: string }> };
     const other = list.eventTypes.find((type) => type.key === "other")!;
@@ -141,6 +181,7 @@ describe("event types admin API", () => {
   });
 
   it("keeps keys immutable on update", async () => {
+    await ensureEventTypesRegistrySeeded();
     const { createEventTypeRoute, patchEventTypeRoute } = await routeModules();
     const { payload } = await createViaApi(createEventTypeRoute, { label: "财经", key: "finance" });
     const created = payload.eventType as { id: string };
@@ -154,6 +195,7 @@ describe("event types admin API", () => {
   });
 
   it("deactivates instead of deleting referenced types", async () => {
+    await ensureEventTypesRegistrySeeded();
     const { createEventTypeRoute, patchEventTypeRoute, deleteEventTypeRoute } = await routeModules();
     const { payload } = await createViaApi(createEventTypeRoute, { label: "财经", key: "finance" });
     const created = payload.eventType as { id: string; key: string };
@@ -281,6 +323,7 @@ describe("event types admin API", () => {
   });
 
   it("rejects reorder payloads with unknown, duplicate or missing keys", async () => {
+    await ensureEventTypesRegistrySeeded();
     const { listEventTypesRoute, reorderEventTypesRoute } = await routeModules();
     const list = await (await listEventTypesRoute()).json() as { eventTypes: Array<{ key: string }> };
     const keys = list.eventTypes.map((type) => type.key);
@@ -305,6 +348,7 @@ describe("event types admin API", () => {
   });
 
   it("exposes disabled types on the public endpoint so historical labels stay configured", async () => {
+    await ensureEventTypesRegistrySeeded();
     const { createEventTypeRoute, patchEventTypeRoute, publicEventTypesRoute } = await routeModules();
     const { payload } = await createViaApi(createEventTypeRoute, { label: "经济数据", key: "economic_data" });
     const created = payload.eventType as { id: string };

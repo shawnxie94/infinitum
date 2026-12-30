@@ -32,6 +32,7 @@ describe("event briefing service", () => {
     ] });
 
     const all = await getEventBriefing({ date: "2026-06-30" });
+    expect(await prisma.eventBriefingConfig.count()).toBe(0);
     const followUps = await getEventBriefing({ date: "2026-06-30", tag: "follow_up" });
     const cluster = all.entries.find((entry) => entry.id === "hist-cluster");
     expect(cluster).toMatchObject({ title: "当天代表标题", summary: "当天代表摘要", itemCount: 2, sourceCount: 2, newItemCountOnDate: 1, newSourceCountOnDate: 1, isFollowUp: true, eventType: "today-type", eventSubject: "当天主体" });

@@ -40,7 +40,7 @@ function loadSchemaSql() {
   return readFileSync(prebuiltSchemaSqlPath, "utf8");
 }
 
-const pipelineIndexes = /^CREATE INDEX "(?:items_(?:moderationStatus|aggregationParseStatus)_updatedAt|background_task_runs_startedAt|cluster_decisions_kind_createdAt)_idx".*;$/gm;
+const pipelineIndexes = /^CREATE INDEX "(?:items_(?:sourceId_)?createdAt|items_(?:moderationStatus|aggregationParseStatus)_updatedAt|background_task_runs_startedAt|cluster_decisions_kind_createdAt)_idx".*;$/gm;
 
 function makeSqliteSchemaIdempotent(sql) {
   return sql
